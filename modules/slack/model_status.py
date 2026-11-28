@@ -8,7 +8,9 @@ error classes only, never from display names or provider text:
 * the default profile or its provider is disabled;
 * the provider is the built-in test placeholder (``ModelProviderType.LOCAL``, the
   "Deterministic mock" seeded into every new organization): it is not a model;
-* the provider has no credential reference.
+* the provider has no credential reference;
+* the organization's model access mode does not allow the provider (for example
+  a test or environment key while the organization brings its own keys).
 
 A model that is configured but fails while in use (authentication refused, an
 invalid or expired key, the provider unreachable or timing out, the adapter not
@@ -25,13 +27,17 @@ from enum import StrEnum
 from application.ports.repository import Repository
 from contracts.v1 import (
     ModelProfile,
+    ModelProfileBinding,
     ModelProfileStatus,
     ModelProvider,
     ModelProviderStatus,
     ModelProviderType,
     OrganizationModelConfiguration,
 )
-from modules.models.defaults import default_active_model_profile
+from modules.models.defaults import (
+    configured_model_access_mode,
+    default_active_model_profile,
+)
 
 
 class ModelReadiness(StrEnum):
@@ -42,6 +48,7 @@ class ModelReadiness(StrEnum):
     TEST_PROVIDER = "test_provider"
     NO_CREDENTIAL = "no_credential"
     DISABLED = "disabled"
+    NOT_ALLOWED = "not_allowed"  # the organization's access mode refuses it
 
     @property
     def connected(self) -> bool:
@@ -134,3 +141,42 @@ class ModelConnectivity:
     def connected(self, org_id: str) -> bool:
         """Whether the organization has a real, enabled, credentialed model."""
         return self.readiness(org_id).connected
+
+    def profile_readiness(self, profile_id: str, org_id: str) -> ModelReadiness:
+        """The state of one profile of the organization, in its current access mode."""
+        try:
+            profile = self._profiles.get_scoped(profile_id, org_id)
+            provider = self._providers.get_scoped(profile.provider_id, org_id)
+        except KeyError:
+            return ModelReadiness.NO_PROFILE
+        readiness = provider_readiness(profile, provider)
+        if not readiness.connected:
+            return readiness
+        mode = configured_model_access_mode(self._configurations, org_id)
+        try:
+            ModelProfileBinding(provider=provider, profile=profile, access_mode=mode)
+        except ValueError:  # pydantic's ValidationError is a ValueError
+            return ModelReadiness.NOT_ALLOWED
+        return readiness
+
+    def should_move_to_default(
+        self, current_profile_id: str, default: ModelProfile, org_id: str
+    ) -> bool:
+        """Whether a Weaves-managed agent should leave its model for the default.
+
+        The bot's own agents keep a model an administrator chose while it can still
+        answer. They move to the organization's default when their model can no
+        longer be used, either because it is gone or disabled, or because it is not
+        a real, allowed model (the test placeholder, a provider without a key, a key
+        the access mode refuses) while the default is. Without this, adding a real
+        provider leaves the agent on the test model and every update of it fails
+        the access-mode check.
+        """
+        if current_profile_id == default.id:
+            return False
+        current = self.profile_readiness(current_profile_id, org_id)
+        if current.connected:
+            return False
+        if current in (ModelReadiness.NO_PROFILE, ModelReadiness.DISABLED):
+            return True
+        return self.profile_readiness(default.id, org_id).connected

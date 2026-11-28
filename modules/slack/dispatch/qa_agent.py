@@ -29,7 +29,6 @@ from contracts.v1 import (
     AgentDefinition,
     AgentVersion,
     ModelProfile,
-    ModelProfileStatus,
     Permission,
     Principal,
     PrincipalStatus,
@@ -39,6 +38,7 @@ from contracts.v1 import (
 )
 from modules.slack.access.models import ToolHealth
 from modules.slack.access.service import SlackAccessService
+from modules.slack.model_status import ModelConnectivity
 from modules.slack.pipeline.discovery import ToolDiscovery
 from modules.slack.pipeline.models import PR_REVIEW_CAPABILITY
 from shared.clock import new_id, utc_now
@@ -120,7 +120,7 @@ class QaProvisioner:
         agents: Repository[AgentDefinition],
         agent_versions: Repository[AgentVersion],
         agent_service: AgentWriter,
-        model_profiles: Repository[ModelProfile],
+        model: ModelConnectivity,
         discovery: ToolDiscovery,
         default_profile: Callable[[], ModelProfile],
         clock: Callable[[], datetime] = utc_now,
@@ -133,7 +133,7 @@ class QaProvisioner:
         self._agents = agents
         self._versions = agent_versions
         self._agent_service = agent_service
-        self._profiles = model_profiles
+        self._model = model
         self._discovery = discovery
         self._default_profile = default_profile
         self._clock = clock
@@ -244,28 +244,20 @@ class QaProvisioner:
         profile: ModelProfile,
         capabilities: tuple[str, ...],
     ) -> None:
-        """Publish a new agent version if the tools or the model profile moved on."""
+        """Publish a new version when the tools moved on or its model is unusable."""
         current = self._versions.get(agent.current_version_id or "")
-        profile_dead = self._profile_unusable(current.model_profile_id, agent.org_id)
-        if (
-            set(current.allowed_capability_ids) == set(capabilities)
-            and not profile_dead
-        ):
+        move = self._model.should_move_to_default(
+            current.model_profile_id, profile, agent.org_id
+        )
+        if set(current.allowed_capability_ids) == set(capabilities) and not move:
             return
         try:
             self._agent_service.update_agent(
                 agent.id,
                 allowed_capability_ids=capabilities,
-                model_profile_id=profile.id if profile_dead else None,
+                model_profile_id=profile.id if move else None,
             )
         except Exception as error:
             # Keep serving with the old version: the pipeline still narrows each
             # request, and a stale list can only offer fewer or already-red tools.
             logger.warning("slack_qa_refresh_failed kind=%s", type(error).__name__)
-
-    def _profile_unusable(self, profile_id: str, org_id: str) -> bool:
-        try:
-            profile = self._profiles.get_scoped(profile_id, org_id)
-        except KeyError:
-            return True
-        return profile.status is not ModelProfileStatus.ACTIVE
