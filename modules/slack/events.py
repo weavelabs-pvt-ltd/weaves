@@ -53,6 +53,20 @@ def _valid(value: object, pattern: re.Pattern[str]) -> str | None:
     return value if isinstance(value, str) and pattern.fullmatch(value) else None
 
 
+def _predates(payload: dict[str, Any], installation: SlackInstallation) -> bool:
+    """Whether Slack stamped the event before this installation began.
+
+    Slack retries a delivery for minutes, so an uninstall or revoke of an earlier
+    installation can arrive after the workspace was installed again; it is about
+    a token this installation does not hold. ``event_time`` is whole seconds, so
+    an event in the installation's own second still counts as current.
+    """
+    event_time = payload.get("event_time")
+    if not isinstance(event_time, int) or isinstance(event_time, bool):
+        return False
+    return event_time < int(installation.installed_at.timestamp())
+
+
 @contextmanager
 def tenant_of(installation: SlackInstallation) -> Iterator[None]:
     """Run under the installation's organization (derived from our own row)."""
@@ -108,6 +122,9 @@ class SlackEventIngest:
             return Ingested("unknown_team", event_type)
         with tenant_of(installation):
             if event_type in LIFECYCLE_TYPES:
+                if _predates(payload, installation):
+                    logger.info("slack_lifecycle_stale type=%s", event_type)
+                    return Ingested("ignored", event_type)
                 return self._lifecycle(installation, event_type, body)
             return self._store_event(
                 installation, event_id, event_type, body, retry_num, request_id

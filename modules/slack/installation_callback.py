@@ -2,7 +2,11 @@
 
 Every failure is a stable reason code on the redirect back into the app; no
 Slack text, token or code is ever logged or echoed. A token Slack issued for an
-install we then refuse is revoked on the spot (best effort).
+install we then refuse is revoked on the spot (best effort), unless an
+installation of the same workspace still holds it: Slack issues an app one bot
+token per workspace (token rotation is off), so the "new" token of a refused
+reinstall is the live token of the organization that holds the workspace, and
+revoking it would cut that organization's bot off.
 """
 
 from __future__ import annotations
@@ -89,6 +93,22 @@ def _revoke_quietly(service: SlackInstallationService, token: str | None) -> Non
         logger.warning("slack_revoke_failed kind=%s", type(error).__name__)
 
 
+def _token_held_by_installation(
+    service: SlackInstallationService, team_id: str
+) -> bool:
+    """Whether an installation of ``team_id`` still holds the app's bot token.
+
+    When the lookup itself fails, the answer is yes: leaving a token unrevoked
+    costs nothing that the holder does not already have, while revoking a held
+    token disconnects a working organization.
+    """
+    try:
+        return service.store.find_by_team(team_id) is not None
+    except Exception as error:
+        logger.warning("slack_holder_lookup_failed kind=%s", type(error).__name__)
+        return True
+
+
 def _bind(
     service: SlackInstallationService,
     record: OAuthAuthorizationState,
@@ -129,7 +149,8 @@ def _bind(
         result = None
     if result is None or result.outcome == "conflict" or result.installation is None:
         service.secrets.delete(ref)
-        _revoke_quietly(service, install.access_token)
+        if not _token_held_by_installation(service, install.team_id):
+            _revoke_quietly(service, install.access_token)
         return "storage_failed" if result is None else "workspace_already_connected"
     if result.previous_secret_ref:
         # Reinstall by the same organization rotates the token: the old one goes.

@@ -163,11 +163,13 @@ def test_a_second_organization_cannot_claim_a_bound_workspace(world: World) -> N
         "slack_install": "failed",
         "slack_error": "workspace_already_connected",
     }
-    # The token Slack just issued for the refused install is revoked at once.
-    assert world.api.methods() == ["oauth.v2.access", "auth.revoke"]
+    # Slack issues the app one bot token per workspace, so the token of the
+    # refused install is the holder's live token: it must not be revoked.
+    assert world.api.methods() == ["oauth.v2.access"]
     assert world.status(world.beta)["installations"] == []
     holder = world.runtime.slack_store.find_by_team("T0ACME001")
     assert holder is not None and holder.org_id == world.alpha.org_id
+    assert world.status(world.alpha)["installations"][0]["status"] == "active"
 
 
 def test_reinstalling_by_the_same_organization_rotates_the_token(world: World) -> None:
