@@ -339,3 +339,34 @@ def test_the_planner_model_falls_back_to_the_agents_profile(pworld: World):
         cheaper.model_copy(update={"status": ModelProfileStatus.DISABLED})
     )
     assert targets.resolve("cheap-profile", task).profile.id == own.id
+
+
+def test_a_provider_rejection_is_logged_with_its_safe_reason(
+    pworld: World, caplog: pytest.LogCaptureFixture
+):
+    """A rejected planner call names the status and the provider's error type.
+
+    Production, 28 Nov 2026: Anthropic refused the planner call and the only
+    trace was "HTTP/1.1 400 Bad Request"; the bot said it could not work out
+    which sources to check. The question text never reaches the log.
+    """
+    _fresh(pworld)
+
+    def rejected(_):
+        raise ModelGatewayError(
+            "model.upstream_error",
+            "Model provider returned HTTP 400 (invalid_request_error)",
+            http_status=400,
+        )
+
+    pworld.models.reply = rejected
+    pipeline_request = _ask(pworld)
+    with caplog.at_level("WARNING", logger="product.slack"):
+        pworld.pipeline().run_pipeline(pipeline_request)
+
+    (line,) = [
+        r.getMessage() for r in caplog.records if "slack_planner" in r.getMessage()
+    ]
+    assert "code=model.upstream_error" in line and "http_status=400" in line
+    assert "(invalid_request_error)" in line
+    assert pipeline_request.question not in line

@@ -140,8 +140,19 @@ class AskPlanner:
         except ModelGatewayError as error:
             lost = is_connectivity_failure(error.code, error.http_status, error.message)
             status = PlannerStatus.NO_MODEL if lost else PlannerStatus.ERROR
+            # The gateway's message is safe by construction (status and the provider's
+            # validated error type, never provider text); without it a rejected key,
+            # model or account shows up as a bare "400" in the logs.
+            logger.warning(
+                "slack_planner_model_error status=%s code=%s http_status=%s detail=%s",
+                status.value,
+                error.code,
+                error.http_status,
+                error.message,
+            )
             return self._finish(status, started, profile_id)
-        except (UsageLimitExceeded, ValueError):
+        except (UsageLimitExceeded, ValueError) as error:
+            logger.warning("slack_planner_refused kind=%s", type(error).__name__)
             return self._finish(PlannerStatus.ERROR, started, profile_id)
         except Exception:  # a planner problem must fail closed, never crash a turn
             logger.exception("planner call failed")
