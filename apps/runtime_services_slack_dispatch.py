@@ -75,6 +75,14 @@ def _gates(runtime: LocalPlatformRuntime) -> DispatchGates:
     )
 
 
+def _model_connectivity(runtime: LocalPlatformRuntime) -> ModelConnectivity:
+    return ModelConnectivity(
+        model_profiles=runtime.model_profiles,
+        providers=runtime.providers,
+        model_configurations=runtime.model_configurations,
+    )
+
+
 def _provisioner(runtime: LocalPlatformRuntime) -> QaProvisioner:
     snapshots = HealthSnapshots(
         runtime.slack_connector_health,
@@ -88,7 +96,7 @@ def _provisioner(runtime: LocalPlatformRuntime) -> QaProvisioner:
         agents=runtime.agents,
         agent_versions=runtime.agent_versions,
         agent_service=runtime.agent_service,
-        model_profiles=runtime.model_profiles,
+        model=_model_connectivity(runtime),
         discovery=ToolDiscovery(
             installations=runtime.installations,
             plugins=runtime.plugins,
@@ -107,7 +115,7 @@ def _review_flow(runtime: LocalPlatformRuntime, gates: DispatchGates) -> ReviewF
             agents=runtime.agents,
             agent_versions=runtime.agent_versions,
             agent_service=runtime.agent_service,
-            model_profiles=runtime.model_profiles,
+            model=_model_connectivity(runtime),
             default_profile=lambda: default_active_model_profile(
                 runtime.model_profiles, runtime.model_configurations
             ),
@@ -289,11 +297,7 @@ def attach_slack_dispatch(
             qa=_provisioner(runtime),
             tasks=runtime.task_service,
             book=book,
-            model=ModelConnectivity(
-                model_profiles=runtime.model_profiles,
-                providers=runtime.providers,
-                model_configurations=runtime.model_configurations,
-            ),
+            model=_model_connectivity(runtime),
         ),
         task=_task_flow(runtime, gates, book, links),
         cheap=CheapExits(poster=poster, book=book, gates=gates),

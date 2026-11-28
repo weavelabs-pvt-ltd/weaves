@@ -31,12 +31,12 @@ from contracts.v1 import (
     AuditEvent,
     AuditTargetScope,
     ModelProfile,
-    ModelProfileStatus,
     PluginInstallation,
     PluginInstallationStatus,
 )
 from contracts.v1.json_data import thaw_json_value
 from modules.integrations.github_review_spec import PR_REVIEW_CAPABILITY_ID
+from modules.slack.model_status import ModelConnectivity
 from modules.slack.review.prompt import (
     REVIEW_AGENT_NAME,
     REVIEW_BUDGET,
@@ -101,7 +101,7 @@ class ReviewProvisioner:
         agents: Repository[AgentDefinition],
         agent_versions: Repository[AgentVersion],
         agent_service: AgentWriter,
-        model_profiles: Repository[ModelProfile],
+        model: ModelConnectivity,
         default_profile: Callable[[], ModelProfile],
         mutation: Callable[[], AbstractContextManager[None]],
     ) -> None:
@@ -109,7 +109,7 @@ class ReviewProvisioner:
         self._agents = agents
         self._versions = agent_versions
         self._service = agent_service
-        self._profiles = model_profiles
+        self._model = model
         self._default_profile = default_profile
         self._mutation = mutation
 
@@ -155,8 +155,10 @@ class ReviewProvisioner:
         self, agent: AgentDefinition, profile: ModelProfile, org_id: str
     ) -> None:
         current = self._versions.get(agent.current_version_id or "")
-        dead = self._profile_unusable(current.model_profile_id, org_id)
-        if not dead and _is_current(current):
+        move = self._model.should_move_to_default(
+            current.model_profile_id, profile, org_id
+        )
+        if not move and _is_current(current):
             return
         self._service.update_agent(
             agent.id,
@@ -165,15 +167,8 @@ class ReviewProvisioner:
             allowed_capability_ids=CAPABILITIES,
             budget=REVIEW_BUDGET,
             output_schema=REVIEW_OUTPUT_SCHEMA,
-            model_profile_id=profile.id if dead else None,
+            model_profile_id=profile.id if move else None,
         )
-
-    def _profile_unusable(self, profile_id: str, org_id: str) -> bool:
-        try:
-            profile = self._profiles.get_scoped(profile_id, org_id)
-        except KeyError:
-            return True
-        return profile.status is not ModelProfileStatus.ACTIVE
 
 
 def _is_current(version: AgentVersion) -> bool:
