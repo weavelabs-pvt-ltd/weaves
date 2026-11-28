@@ -143,6 +143,34 @@ def test_a_bot_token_revocation_marks_the_installation_revoked(
     assert installed.api.calls == []
 
 
+def _stamped(event: dict, seconds_from_install: int, world: World) -> dict:
+    holder = world.runtime.slack_store.find_by_team("T0ACME001")
+    assert holder is not None
+    stamp = int(holder.installed_at.timestamp()) + seconds_from_install
+    return {**event, "event_time": stamp}
+
+
+@pytest.mark.parametrize("kind", ["tokens_revoked", "app_uninstalled"])
+def test_a_lifecycle_event_from_before_the_install_is_ignored(
+    installed: World, kind: str
+) -> None:
+    # Slack retried the notice of an earlier installation after the reinstall.
+    event = _stamped(
+        lifecycle_event(kind, tokens={"bot": ["U0BOT0001"]}), -60, installed
+    )
+    assert installed.deliver(event).status_code == 200
+    (view,) = installed.status()["installations"]
+    assert (view["status"], view["needs_reinstall"]) == ("active", False)
+
+
+def test_a_lifecycle_event_after_the_install_still_ends_it(installed: World) -> None:
+    event = _stamped(
+        lifecycle_event("tokens_revoked", tokens={"bot": ["U0BOT0001"]}), 5, installed
+    )
+    assert installed.deliver(event).status_code == 200
+    assert installed.status()["installations"][0]["status"] == "revoked"
+
+
 def test_revoking_only_user_tokens_leaves_the_bot_alone(installed: World) -> None:
     event = lifecycle_event(
         "tokens_revoked", tokens={"oauth": ["U0ADMIN01"], "bot": []}

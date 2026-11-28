@@ -4,7 +4,8 @@ Organization A's admin starts the install and completes it through the product's
 own callback against the fake Slack server; organization B then tries the same
 workspace. Checked: bot scopes only, single-use state, the bot token only in the
 encrypted secret store (never in a response, a Slack table or an audit row), one
-workspace bound to one organization (the refused install's token is revoked),
+workspace bound to one organization (the refused install leaves the holder's
+token alone: Slack issues one bot token per workspace),
 reinstall rotating the token in place, Enterprise Grid org-wide installs refused,
 row-level security on the new table, and disconnect revoking and deleting the
 token and freeing the workspace.
@@ -122,15 +123,20 @@ def stored_results(a, view):
 
 
 def binding_results(a, b):
-    """B cannot take A's workspace; its freshly issued token is revoked."""
+    """B cannot take A's workspace, and the refusal leaves A's token alone.
+
+    Slack issues an app one bot token per workspace, so the token of B's refused
+    install is A's live token: revoking it would disconnect A.
+    """
     revokes = len(fake_calls("auth.revoke"))
     outcome = install(b)
     held = installation_rows()
     return {
         "second_organization_is_refused_with_a_clear_reason": outcome.get("slack_error")
         == "workspace_already_connected",
-        "refused_install_token_is_revoked": len(fake_calls("auth.revoke"))
-        == revokes + 1,
+        "refused_install_keeps_the_holders_token": len(fake_calls("auth.revoke"))
+        == revokes
+        and status(a)["installations"][0]["status"] == "active",
         "workspace_stays_bound_to_one_organization": len(held) == 1
         and held[0][1] == a["org_id"]
         and status(b)["installations"] == [],
