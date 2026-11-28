@@ -444,7 +444,7 @@ test('T7-I01 the Slack bot install binds one workspace to one organization and k
   for (const key of ['start_refused_without_a_session', 'start_returns_the_bot_scopes_only',
     'install_completes_and_redirects_ok', 'state_is_single_use', 'status_shows_workspace_installer_and_state',
     'token_is_only_in_the_secret_store', 'no_token_in_responses_tables_audit_or_ciphertext', 'install_is_audited',
-    'second_organization_is_refused_with_a_clear_reason', 'refused_install_token_is_revoked',
+    'second_organization_is_refused_with_a_clear_reason', 'refused_install_keeps_the_holders_token',
     'workspace_stays_bound_to_one_organization', 'reinstall_updates_in_place_and_rotates_the_token',
     'enterprise_grid_org_wide_install_is_refused', 'rls_hides_the_installation_from_other_tenants_and_no_scope',
     'another_organization_cannot_disconnect_it', 'disconnect_revokes_and_deletes_the_token',
