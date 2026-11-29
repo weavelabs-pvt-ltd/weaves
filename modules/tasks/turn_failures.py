@@ -13,7 +13,7 @@ from modules.agents.runtime_state import (
     AgentRuntimeBudgetExceeded,
     RunCostBudgetExceeded,
 )
-from shared.errors import ConfigurationRejected, ModelGatewayError
+from shared.errors import ConfigurationRejected, ModelGatewayError, PluginGatewayError
 
 GENERIC_FAILURE_CODE = "task.agent_run_failed"
 RUNTIME_LIMIT_CODE = "task.agent_runtime_limit_reached"
@@ -23,6 +23,10 @@ _GENERIC_FAILURE = ErrorSummary(
     code=GENERIC_FAILURE_CODE,
     summary="The agent could not complete this task turn.",
     retryable=True,
+)
+# Connector failures a retry cannot fix: the request itself is refused.
+_CONNECTOR_REFUSALS = frozenset(
+    {"plugin.query_scope_denied", "plugin.capability_unknown", "plugin.input_invalid"}
 )
 # A task keeps the agent version it started with, so fixing the agent does not
 # change what a retry of this task runs.
@@ -71,6 +75,17 @@ def _specific_summary(error: BaseException) -> ErrorSummary | None:
                 "cost on the agent." + _START_A_NEW_TASK
             ),
             retryable=False,
+        )
+    if isinstance(error, PluginGatewayError):
+        # Connector messages are user-safe by contract (no payloads or credentials)
+        # and name the tool, so the owner learns which connection to look at.
+        return ErrorSummary(
+            code=error.code,
+            summary=_bounded(
+                f"A connected tool failed: {error.message.rstrip('.')}. Check it in "
+                "Connections and reconnect it if it needs attention, then retry."
+            ),
+            retryable=error.code not in _CONNECTOR_REFUSALS,
         )
     if isinstance(error, ModelGatewayError):
         return ErrorSummary(
