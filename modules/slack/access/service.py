@@ -126,6 +126,12 @@ class SlackAccessService:
                     "execute_limits": saved.execute_limits.model_dump(),
                     "ask_enabled": saved.ask_enabled,
                     "partial_answers": saved.partial_answers,
+                    # Who may use each source from Slack, before and after: opening a
+                    # source widens who can read its data, so the trail names it.
+                    "connector_audience": dict(saved.connector_audience),
+                    "previous_connector_audience": (
+                        dict(current.connector_audience) if current else {}
+                    ),
                 },
             )
         return self._view(saved).model_dump(mode="json")

@@ -151,6 +151,8 @@ def test_settings_replace_with_optimistic_version_and_audit(world):
         "partial_answers" in first["changed"]
         and first["rules"]["pr_review"] == "user_and_channel"
     )
+    assert first["previous_connector_audience"] == {}
+    assert first["connector_audience"] == body["connector_audience"]
 
 
 @pytest.mark.parametrize(
