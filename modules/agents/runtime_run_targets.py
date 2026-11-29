@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from typing import Any
 
 from application.runtime_host import RuntimeCapabilityHost
@@ -406,8 +407,9 @@ def _context_invocation_summary(invocation: Any) -> str | None:
     if not isinstance(capability_id, str):
         return None
     status_value = getattr(status, "value", status)
+    # Stored summaries are frozen read-only mappings, not dicts.
     output_summary = getattr(invocation, "output_summary", None) or {}
-    if not isinstance(output_summary, dict):
+    if not isinstance(output_summary, Mapping):
         output_summary = {}
     result_count = output_summary.get("result_count")
     if isinstance(result_count, int) and result_count >= 0:
