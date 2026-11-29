@@ -43,6 +43,7 @@ from modules.slack.access.models import Action, Decision, Outcome, Reason
 from modules.slack.dispatch.ask_flow import idempotency_key, request_id_of
 from modules.slack.dispatch.gates import DispatchGates
 from modules.slack.dispatch.threads import ThreadBook
+from modules.slack.model_status import ModelConnectivity
 from modules.slack.tasks.links import TaskLinks
 from modules.slack.tasks.text import title_of
 from modules.tasks.service import TaskService
@@ -64,6 +65,7 @@ class TaskKind(StrEnum):
     NEEDS_TEXT = "needs_text"
     REFUSED = "refused"
     NO_AGENT = "no_agent"
+    NO_MODEL = "no_model"
     LIMITED = "limited"
     DROPPED = "dropped"
     UNAVAILABLE = "unavailable"
@@ -114,6 +116,7 @@ class TaskFlow:
         links: TaskLinks,
         unit_of_work: Callable[[], AbstractContextManager[None]],
         lock: Callable[[str], None] | None,
+        model: ModelConnectivity,
     ) -> None:
         """Bind the gates, the task service and the records the flow reads."""
         self._gates = gates
@@ -126,6 +129,7 @@ class TaskFlow:
         self._links = links
         self._uow = unit_of_work
         self._lock = lock
+        self._model = model
 
     def run(
         self,
@@ -155,6 +159,9 @@ class TaskFlow:
         )
         if tracked is not None:  # the thread has its task: no agent needed to say so
             return self._existing(tracked, event)
+        if not self._model.connected(installation.org_id):
+            # Before any task, audit record or Execute count exists.
+            return TaskResult(TaskKind.NO_MODEL, reason=Reason.NO_MODEL.value)
         agent = self._agent(installation)
         if agent is None:
             return TaskResult(TaskKind.NO_AGENT, copy.NO_TASK_AGENT, "no_task_agent")

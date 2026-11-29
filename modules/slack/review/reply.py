@@ -16,6 +16,7 @@ from datetime import datetime, timedelta
 from application.ports.repository import Repository
 from contracts.v1 import TaskMessage, TaskTurn, TaskTurnStatus
 from contracts.v1.slack_threads import SlackThread
+from modules.slack.access.models import Reason
 from modules.slack.reply import compose
 from modules.slack.reply.compose import Reply
 from modules.slack.reply.status_text import (
@@ -75,6 +76,8 @@ class ReviewReply:
         verdict = turn.origin.verdict if turn.origin else None
         if turn.status is TaskTurnStatus.FAILED:
             return self._failed(turn)
+        if verdict is not None and verdict.reason == Reason.NO_MODEL.value:
+            return compose.no_model()
         if turn.status is TaskTurnStatus.CANCELLED:
             if verdict is None:
                 return None

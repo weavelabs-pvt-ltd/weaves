@@ -33,6 +33,7 @@ from modules.slack.dispatch.ask_flow import (
     request_id_of,
 )
 from modules.slack.dispatch.gates import DispatchGates
+from modules.slack.model_status import ModelConnectivity
 from modules.slack.review.agent import (
     NoReviewModel,
     ReviewEnabler,
@@ -61,6 +62,7 @@ class ReviewFlow:
         tasks: TaskService,
         book: ReviewBook,
         recorder: DecisionRecorder,
+        model: ModelConnectivity,
     ) -> None:
         """Bind the gates, the agent and reader provisioning, tasks and rows."""
         self._gates = gates
@@ -69,6 +71,7 @@ class ReviewFlow:
         self._tasks = tasks
         self._book = book
         self._recorder = recorder
+        self._model = model
         self._lock = Lock()
 
     def run(
@@ -107,6 +110,9 @@ class ReviewFlow:
             return AskResult(AskKind.REPLAY)
         if row is not None and row.reply_state == "pending":
             return AskResult(AskKind.BUSY, reason="reply_pending")
+        if not self._model.connected(installation.org_id):
+            # Before the repository is enabled, an agent made or a task created.
+            return AskResult(AskKind.NO_MODEL, reason=Reason.NO_MODEL.value)
         return self._start(installation, event, reference, member, row, now)
 
     # -- refusals -------------------------------------------------------------

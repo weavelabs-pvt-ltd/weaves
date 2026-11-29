@@ -27,7 +27,9 @@ from application.ports.slack import SlackInstallation
 from contracts.v1 import AgentDefinition, Task, TaskMessage, TaskTurn, TaskTurnStatus
 from contracts.v1.slack_threads import SlackThread
 from modules.slack import copy
+from modules.slack.access.models import Reason
 from modules.slack.dispatch.threads import ThreadBook
+from modules.slack.model_status import is_connectivity_failure
 from modules.slack.reply.compose import short_ref
 from modules.slack.reply.poster import LinkButton, PostError, SlackPoster
 from modules.slack.tasks.links import TaskLinks
@@ -189,9 +191,13 @@ class TaskReply:
         verdict = turn.origin.verdict if turn.origin else None
         if turn.status is TaskTurnStatus.CANCELLED and verdict is None:
             text, state = copy.TASK_STOPPED, "stopped"
+        elif verdict is not None and verdict.reason == Reason.NO_MODEL.value:
+            text, state = copy.NO_MODEL, "failed"
         elif verdict is not None and verdict.message:
             text, state = copy.refusal(verdict.message, verdict.outcome), "failed"
-        elif turn.error is not None and turn.error.code.startswith("model."):
+        elif turn.error is not None and is_connectivity_failure(
+            turn.error.code, None, turn.error.summary
+        ):
             text, state = copy.NO_MODEL, "failed"
         else:
             text = copy.task_failed(labels.title, short_ref(turn.turn_id))

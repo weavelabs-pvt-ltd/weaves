@@ -151,6 +151,13 @@ class QaProvisioner:
             if principal_id is None or agent is None:
                 return self._create(org_id, workspace_id, profile, capabilities)
             self._check_principal(org_id, principal_id)
+            self._bind(org_id, workspace_id, principal_id)
+            if agent.workspace_id != workspace_id:
+                # The installation moved to another workspace of the organization:
+                # the remembered agent and binding belong to the old one.
+                return self._adopt(
+                    org_id, workspace_id, principal_id, profile, capabilities
+                )
             self._refresh(agent, profile, capabilities)
             return QaTarget(principal_id, agent.id)
 
@@ -203,23 +210,64 @@ class QaProvisioner:
             created_at=now,
             updated_at=now,
         )
-        role = Role(
-            id=new_id(),
-            org_id=org_id,
-            name=QA_ROLE_NAME,
-            permissions=list(QA_PERMISSIONS),
-        )
-        binding = RoleBinding(
-            id=new_id(),
-            org_id=org_id,
-            principal_id=principal.id,
-            role_id=role.id,
-            workspace_id=workspace_id,
-            created_at=now,
-        )
         self._principals.create(principal)
-        self._roles.create(role)
-        self._bindings.create(binding)
+        self._bind(org_id, workspace_id, principal.id)
+        return self._adopt(org_id, workspace_id, principal.id, profile, capabilities)
+
+    def _bind(self, org_id: str, workspace_id: str, principal_id: str) -> None:
+        """Give the principal its Q&A role in this workspace unless it has it.
+
+        A binding is workspace-level, so a principal that was provisioned for one
+        workspace holds nothing in another (and nothing at all once an
+        administrator removed its binding): creating its task there would fail
+        with ``PermissionError`` on every retry.
+        """
+        held = [
+            b
+            for b in self._bindings.list_scoped(org_id)
+            if b.principal_id == principal_id
+        ]
+        if any(b.workspace_id in (None, workspace_id) for b in held):
+            return
+        role_id = next(
+            (
+                r.id
+                for r in self._roles.list_scoped(org_id)
+                if r.name == QA_ROLE_NAME and set(r.permissions) == set(QA_PERMISSIONS)
+            ),
+            None,
+        )
+        now = self._clock()
+        if role_id is None:
+            role_id = new_id()
+            self._roles.create(
+                Role(
+                    id=role_id,
+                    org_id=org_id,
+                    name=QA_ROLE_NAME,
+                    permissions=list(QA_PERMISSIONS),
+                )
+            )
+        self._bindings.create(
+            RoleBinding(
+                id=new_id(),
+                org_id=org_id,
+                principal_id=principal_id,
+                role_id=role_id,
+                workspace_id=workspace_id,
+                created_at=now,
+            )
+        )
+
+    def _adopt(
+        self,
+        org_id: str,
+        workspace_id: str,
+        principal_id: str,
+        profile: ModelProfile,
+        capabilities: tuple[str, ...],
+    ) -> QaTarget:
+        """Create the Q&A agent in this workspace and remember it for the principal."""
         agent = self._agent_service.create_agent(
             name=QA_AGENT_NAME,
             description="Answers questions asked in Slack. Managed by Weaves.",
@@ -230,13 +278,13 @@ class QaProvisioner:
             budget=QA_BUDGET,
         )
         version = self._agents.get(agent.id).current_version_id or ""
-        self._access.remember_qa(principal.id, version)
+        self._access.remember_qa(principal_id, version)
         self._access.audit_system(
             "slack.qa.provisioned",
             agent.id,
-            {"principal_id": principal.id, "capabilities": len(capabilities)},
+            {"principal_id": principal_id, "capabilities": len(capabilities)},
         )
-        return QaTarget(principal.id, agent.id)
+        return QaTarget(principal_id, agent.id)
 
     def _refresh(
         self,
