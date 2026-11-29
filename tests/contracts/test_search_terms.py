@@ -114,6 +114,7 @@ def test_github_searches_the_terms_inside_the_installation_s_repository() -> Non
                         "number": 81,
                         "title": "Slack: keep the live token",
                         "html_url": "https://github.com/acme/api/pull/81",
+                        "repository_url": "https://api.github.com/repos/acme/api",
                         "body": "Refused installs.",
                         "state": "closed",
                     }

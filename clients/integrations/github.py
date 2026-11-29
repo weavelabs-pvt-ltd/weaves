@@ -10,6 +10,14 @@ from urllib.parse import quote
 
 import httpx
 
+from clients.integrations.github_search import (
+    MAX_DOCUMENTS,
+    issue_document,
+    item_repository,
+    rank_repository_files,
+    repository_batches,
+    repository_file_excerpt,
+)
 from clients.integrations.search_terms import GITHUB_SOURCE_WORDS, search_terms
 from contracts.v1 import PluginInstallation
 from contracts.v1.json_data import thaw_json_value
@@ -124,39 +132,69 @@ class GitHubReadPlugin:
         if not terms:
             return {"documents": []}  # nothing worth searching for in the request
         token = self._installation_token(installation)
-        documents: list[dict[str, Any]] = []
+        search_code = capability_id == "github.code.search"
         deadline = monotonic() + self._timeout_seconds
-        for repository in repositories:
-            if len(documents) >= 5:
-                break
-            remaining = deadline - monotonic()
-            if remaining <= 0:
-                break
-            items = self._search_repository(
-                repository,
-                " ".join(terms),
-                token,
-                remaining,
-                len(documents),
-                search_code=capability_id == "github.code.search",
-            )
-            document_builder = (
-                self._code_documents
-                if capability_id == "github.code.search"
-                else self._issue_documents
-            )
-            documents.extend(document_builder(repository, items, 5 - len(documents)))
-            if capability_id == "github.code.search" and not documents:
+        documents = self._search_documents(
+            repositories, " ".join(terms), token, deadline, search_code
+        )
+        if search_code and not documents:
+            for repository in repositories:
+                remaining = deadline - monotonic()
+                if len(documents) >= MAX_DOCUMENTS or remaining <= 0:
+                    break
                 documents.extend(
                     self._repository_file_documents(
-                        repository, query, token, remaining, 5 - len(documents)
+                        repository,
+                        query,
+                        token,
+                        remaining,
+                        MAX_DOCUMENTS - len(documents),
                     )
                 )
         return {"documents": documents}
 
+    def _search_documents(
+        self,
+        repositories: list[str],
+        terms: str,
+        token: str,
+        deadline: float,
+        search_code: bool,
+    ) -> list[dict[str, Any]]:
+        """Search every allowed repository at once, so GitHub ranks across all of them.
+
+        One query per batch of repositories (``repo:`` qualifiers are OR-ed), instead of
+        repository by repository: the first repository can no longer fill the result
+        limit and hide the others. Items from any repository outside the installation
+        are dropped.
+        """
+        allowed = {repository.lower(): repository for repository in repositories}
+        build = self._code_documents if search_code else self._issue_documents
+        documents: list[dict[str, Any]] = []
+        for batch in repository_batches(repositories, terms):
+            remaining = deadline - monotonic()
+            if len(documents) >= MAX_DOCUMENTS or remaining <= 0:
+                break
+            items = self._search_repository(
+                " ".join(f"repo:{repository}" for repository in batch),
+                terms,
+                token,
+                remaining,
+                len(documents),
+                search_code=search_code,
+            )
+            for item in items:
+                repository = allowed.get(item_repository(item, search_code).lower())
+                if repository is None:
+                    continue
+                documents.extend(build(repository, [item], 1))
+                if len(documents) >= MAX_DOCUMENTS:
+                    break
+        return documents
+
     def _search_repository(
         self,
-        repository: str,
+        scope: str,
         query: str,
         token: str,
         remaining: float,
@@ -164,7 +202,7 @@ class GitHubReadPlugin:
         *,
         search_code: bool,
     ) -> list[Any]:
-        """Search one allowed repository and validate GitHub's response shape."""
+        """Search the repositories in ``scope``; validate the response shape."""
         endpoint = "code" if search_code else "issues"
         accept = (
             "application/vnd.github.text-match+json"
@@ -175,8 +213,8 @@ class GitHubReadPlugin:
             response = self._client.get(
                 f"{self._api_base_url}/search/{endpoint}",
                 params={
-                    "q": f"repo:{repository} {query}",
-                    "per_page": min(5 - count, 5),
+                    "q": f"{scope} {query}",
+                    "per_page": MAX_DOCUMENTS - count,
                 },
                 headers={
                     "Accept": accept,
@@ -273,7 +311,7 @@ class GitHubReadPlugin:
         if not isinstance(entries, list):
             return []
         terms = search_terms(query, source_words=GITHUB_SOURCE_WORDS, limit=12)
-        candidates = _rank_repository_files(entries, terms)
+        candidates = rank_repository_files(entries, terms)
         documents = []
         for path, blob_url in candidates[:limit]:
             if monotonic() >= deadline:
@@ -287,7 +325,7 @@ class GitHubReadPlugin:
                 source = base64.b64decode(content).decode("utf-8", errors="replace")
             except (ValueError, UnicodeError):
                 continue
-            excerpt = _repository_file_excerpt(source, terms)
+            excerpt = repository_file_excerpt(source, terms)
             documents.append(
                 {
                     "source_id": f"github:{repository}:code:{path}",
@@ -335,7 +373,7 @@ class GitHubReadPlugin:
         """Convert up to the remaining issue matches into context documents."""
         documents = []
         for item in items:
-            document = _issue_document(repository, item)
+            document = issue_document(repository, item)
             if document is not None:
                 documents.append(document)
             if len(documents) >= remaining:
@@ -372,104 +410,3 @@ class GitHubReadPlugin:
             "plugin.oauth_unavailable",
             "GitHub connection is not configured as a GitHub App",
         )
-
-
-def _issue_document(repository: str, item: Any) -> dict[str, Any] | None:
-    """Convert one GitHub issue record into a bounded context document."""
-    if not isinstance(item, dict):
-        return None
-    number = item.get("number")
-    title = item.get("title")
-    if not isinstance(number, int) or not isinstance(title, str):
-        return None
-    body = item.get("body") or ""
-    if not isinstance(body, str):
-        body = ""
-    state = item.get("state", "unknown")
-    text = (
-        f"Issue or pull request state: {state}. "
-        f"URL: {item.get('html_url') or 'unavailable'}.\n{body[:1500]}"
-    )[:2000]
-    return {
-        "source_id": f"github:{repository}#{number}",
-        "title": f"{repository} #{number}: {title}"[:160],
-        "text": text,
-    }
-
-
-_CODE_FILE_SUFFIXES = {
-    ".css",
-    ".go",
-    ".html",
-    ".java",
-    ".js",
-    ".jsx",
-    ".json",
-    ".kt",
-    ".md",
-    ".py",
-    ".rs",
-    ".sql",
-    ".swift",
-    ".ts",
-    ".tsx",
-    ".txt",
-    ".yaml",
-    ".yml",
-}
-_SENSITIVE_PATH_MARKERS = {
-    ".env",
-    "credential",
-    "private_key",
-    "private-key",
-    "secret",
-    "token",
-}
-
-
-def _rank_repository_files(
-    entries: list[Any], terms: tuple[str, ...]
-) -> list[tuple[str, str]]:
-    """Rank safe, bounded source paths against terms from the user task."""
-    candidates: list[tuple[int, str, str]] = []
-    readmes: list[tuple[int, str, str]] = []
-    allowed_extensions = {suffix.removeprefix(".") for suffix in _CODE_FILE_SUFFIXES}
-    for entry in entries:
-        if not isinstance(entry, dict) or entry.get("type") != "blob":
-            continue
-        path = entry.get("path")
-        size = entry.get("size")
-        if not isinstance(path, str) or not isinstance(size, int) or size > 150_000:
-            continue
-        lowered = path.lower()
-        if any(marker in lowered for marker in _SENSITIVE_PATH_MARKERS):
-            continue
-        if "." not in path or path.rsplit(".", 1)[-1].lower() not in allowed_extensions:
-            continue
-        url = entry.get("url")
-        if not isinstance(url, str):
-            continue
-        score = sum(term in lowered for term in terms)
-        record = (score, path, url)
-        if score:
-            candidates.append(record)
-        elif path.rsplit("/", 1)[-1].lower().startswith("readme."):
-            readmes.append(record)
-    if candidates:
-        candidates.sort(key=lambda item: (-item[0], len(item[1]), item[1]))
-    else:
-        candidates = sorted(readmes, key=lambda item: item[1])
-    return [(path, url) for _, path, url in candidates]
-
-
-def _repository_file_excerpt(source: str, terms: tuple[str, ...]) -> str:
-    """Extract a bounded excerpt around the first matching query term."""
-    lowered = source.lower()
-    positions = [lowered.find(term) for term in terms if lowered.find(term) >= 0]
-    start = max(0, min(positions) - 400) if positions else 0
-    excerpt = source[start : start + 1600]
-    if start:
-        excerpt = "…" + excerpt
-    if start + len(excerpt) < len(source):
-        excerpt += "…"
-    return excerpt
