@@ -10,6 +10,7 @@ from urllib.parse import quote
 
 import httpx
 
+from clients.integrations.search_terms import GITHUB_SOURCE_WORDS, search_terms
 from contracts.v1 import PluginInstallation
 from contracts.v1.json_data import thaw_json_value
 from shared.errors import PluginGatewayError
@@ -109,8 +110,6 @@ class GitHubReadPlugin:
                 "plugin.configuration_invalid",
                 "GitHub installation has no repositories",
             )
-        token = self._installation_token(installation)
-
         query = payload["query"].strip()
         if not query:
             raise PluginGatewayError(
@@ -121,6 +120,10 @@ class GitHubReadPlugin:
                 "plugin.query_scope_denied",
                 "Repository scope is controlled by the installation",
             )
+        terms = search_terms(query, source_words=GITHUB_SOURCE_WORDS)
+        if not terms:
+            return {"documents": []}  # nothing worth searching for in the request
+        token = self._installation_token(installation)
         documents: list[dict[str, Any]] = []
         deadline = monotonic() + self._timeout_seconds
         for repository in repositories:
@@ -131,7 +134,7 @@ class GitHubReadPlugin:
                 break
             items = self._search_repository(
                 repository,
-                query,
+                " ".join(terms),
                 token,
                 remaining,
                 len(documents),
@@ -269,7 +272,7 @@ class GitHubReadPlugin:
         entries = tree.get("tree", [])
         if not isinstance(entries, list):
             return []
-        terms = _query_terms(query)
+        terms = search_terms(query, source_words=GITHUB_SOURCE_WORDS, limit=12)
         candidates = _rank_repository_files(entries, terms)
         documents = []
         for path, blob_url in candidates[:limit]:
@@ -414,24 +417,6 @@ _CODE_FILE_SUFFIXES = {
     ".yaml",
     ".yml",
 }
-_QUERY_STOP_WORDS = {
-    "access",
-    "about",
-    "can",
-    "code",
-    "find",
-    "for",
-    "from",
-    "how",
-    "into",
-    "repo",
-    "repository",
-    "search",
-    "the",
-    "this",
-    "where",
-    "with",
-}
 _SENSITIVE_PATH_MARKERS = {
     ".env",
     "credential",
@@ -440,16 +425,6 @@ _SENSITIVE_PATH_MARKERS = {
     "secret",
     "token",
 }
-
-
-def _query_terms(query: str) -> tuple[str, ...]:
-    """Return a small set of useful lowercase terms from a natural query."""
-    terms = {
-        item
-        for item in re.findall(r"[a-zA-Z0-9_]{3,}", query.lower())
-        if item not in _QUERY_STOP_WORDS
-    }
-    return tuple(sorted(terms))[:12]
 
 
 def _rank_repository_files(
