@@ -411,7 +411,8 @@ def run(args, harness):
         # Service logs stay in the private run directory (never uploaded) so a
         # failing control can be diagnosed after the disposable stack is removed.
         with (private / "service.log").open("w") as log:
-            compose.run("logs", "--no-color", "api", "worker", stdout=log, check=False)
+            services = ("api", "worker", "live-relay") if live else ("api", "worker")
+            compose.run("logs", "--no-color", *services, stdout=log, check=False)
         print_dispatch_failures(private / "service.log")
         compose.run("down", "--volumes", "--remove-orphans")
 
