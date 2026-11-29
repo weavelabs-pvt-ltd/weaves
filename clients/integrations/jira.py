@@ -9,6 +9,7 @@ from urllib.parse import urlparse
 
 import httpx
 
+from clients.integrations.search_terms import JIRA_SOURCE_WORDS, search_terms
 from contracts.v1 import PluginInstallation
 from contracts.v1.json_data import thaw_json_value
 from shared.errors import PluginGatewayError
@@ -85,9 +86,13 @@ class JiraReadPlugin:
             raise PluginGatewayError(
                 "plugin.input_invalid", "Jira search query is invalid"
             )
-        escaped_query = query.replace("\\", "\\\\").replace('"', '\\"')
+        terms = search_terms(query, source_words=JIRA_SOURCE_WORDS)
+        if not terms:
+            return {"documents": []}  # nothing worth searching for in the request
+        # A word search over the request's terms (they hold no quotes or JQL
+        # operators), inside the configured projects.
         project_scope = ", ".join(project_keys)
-        jql = f'project in ({project_scope}) AND text ~ "\\"{escaped_query}\\""'
+        jql = f'project in ({project_scope}) AND text ~ "{" ".join(terms)}"'
         token = self._resolve_token(installation)
         deadline = monotonic() + self._timeout_seconds
         remaining = deadline - monotonic()

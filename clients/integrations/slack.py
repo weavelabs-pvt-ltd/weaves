@@ -8,6 +8,7 @@ from typing import Any, Protocol
 
 import httpx
 
+from clients.integrations.search_terms import SLACK_SOURCE_WORDS, search_terms
 from contracts.v1 import PluginInstallation
 from contracts.v1.json_data import thaw_json_value
 from shared.errors import PluginGatewayError
@@ -74,13 +75,16 @@ class SlackReadPlugin:
                 "plugin.query_scope_denied",
                 "Channel scope is controlled by the installation",
             )
+        terms = search_terms(query, source_words=SLACK_SOURCE_WORDS)
+        if not terms:
+            return {"documents": []}  # nothing worth searching for in the request
         token = self._resolve_token(installation)
-        # Quoting the query prevents Slack search operators from widening the
-        # configured `in:` channel scope.
-        phrase = query.replace("\\", "\\\\").replace('"', '\\"')
+        # Each term is quoted (and holds no quotes or operators), so Slack search
+        # operators cannot widen the configured `in:` channel scope.
+        terms_query = " ".join(f'"{term}"' for term in terms)
         deadline = monotonic() + self._timeout_seconds
         documents, candidate = self._search_documents(
-            channels, phrase, token, deadline, include_thread_replies
+            channels, terms_query, token, deadline, include_thread_replies
         )
         self._append_thread_context(documents, candidate, token, deadline)
         return {"documents": documents}
@@ -88,7 +92,7 @@ class SlackReadPlugin:
     def _search_documents(
         self,
         channels: list[Any],
-        phrase: str,
+        terms_query: str,
         token: str,
         deadline: float,
         include_thread_replies: bool,
@@ -103,7 +107,7 @@ class SlackReadPlugin:
             data = self._request(
                 "search.messages",
                 token,
-                params={"query": f'in:{channel} "{phrase}"', "count": 5},
+                params={"query": f"in:{channel} {terms_query}", "count": 5},
                 timeout=min(5.0, remaining),
             )
             messages = data.get("messages", {}).get("matches", [])
