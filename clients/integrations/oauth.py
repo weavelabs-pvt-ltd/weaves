@@ -10,6 +10,20 @@ from typing import Any, Protocol
 import httpx
 
 
+def token_expires_at(expires_in: Any, *, now: datetime | None = None) -> str | None:
+    """When a token expires: only when the provider said so.
+
+    A token without ``expires_in`` does not expire (a Slack user token without token
+    rotation, for example). Inventing a default lifetime made such connections stop
+    working an hour after they were connected, with nothing to refresh them.
+    """
+    if isinstance(expires_in, bool) or not isinstance(expires_in, (int, float)):
+        return None
+    if expires_in <= 0:
+        return None
+    return ((now or datetime.now(UTC)) + timedelta(seconds=int(expires_in))).isoformat()
+
+
 class _SecretStore(Protocol):
     def get(self, secret_ref: str) -> str: ...
 
@@ -39,6 +53,11 @@ class OAuthTokenResolver:
             raise ValueError("OAuth credential bundle has no access token")
         expiry = bundle.get("expires_at")
         if not isinstance(expiry, str):
+            return access_token
+        if not bundle.get("refresh_token"):
+            # Nothing can renew it, so the provider decides whether it is still valid.
+            # Bundles saved before ``token_expires_at`` carry an invented expiry on
+            # tokens that never expire; refusing them locally broke live connections.
             return access_token
         try:
             expires_at = datetime.fromisoformat(expiry.replace("Z", "+00:00"))
@@ -104,22 +123,19 @@ class OAuthTokenResolver:
             raise ValueError("OAuth provider rejected token refresh")
         next_access_token = token_response.get("access_token")
         next_refresh_token = token_response.get("refresh_token") or refresh_token
-        raw_expires_in = token_response.get("expires_in")
         if not isinstance(next_access_token, str) or not next_access_token:
             raise ValueError("OAuth refresh did not return an access token")
-        expires_in = (
-            int(raw_expires_in) if isinstance(raw_expires_in, (int, float)) else 3600
+        refreshed = {key: value for key, value in bundle.items() if key != "expires_at"}
+        refreshed.update(
+            weaves_oauth=True,
+            provider=provider,
+            access_token=next_access_token,
+            refresh_token=next_refresh_token,
         )
-        return {
-            **bundle,
-            "weaves_oauth": True,
-            "provider": provider,
-            "access_token": next_access_token,
-            "refresh_token": next_refresh_token,
-            "expires_at": (
-                datetime.now(UTC) + timedelta(seconds=expires_in)
-            ).isoformat(),
-        }
+        expires_at = token_expires_at(token_response.get("expires_in"))
+        if expires_at is not None:
+            refreshed["expires_at"] = expires_at
+        return refreshed
 
     def _mcp_refresh_request(
         self, bundle: dict[str, Any], refresh_token: str

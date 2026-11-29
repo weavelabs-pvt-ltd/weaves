@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, Protocol
 
 import httpx
@@ -14,15 +13,11 @@ from fastapi.responses import RedirectResponse
 
 from application.ports.secrets import SecretStore
 from clients.integrations.github_app_auth import GitHubAppTokenProvider
+from clients.integrations.oauth import token_expires_at
 from contracts.v1 import OAuthAuthorizationState
 from modules.integrations.connection_service import IntegrationConnectionService
 from modules.integrations.oauth_state_service import OAuthStateService
 from shared.request_context import system_scoped
-
-
-def _now() -> datetime:
-    """Return the current UTC time for OAuth state validation."""
-    return datetime.now(UTC)
 
 
 @dataclass(frozen=True)
@@ -213,18 +208,19 @@ class OAuthContextBase:
                 status_code=502, detail="OAuth provider did not return an access token"
             )
 
-        expires_in = payload.get("expires_in", 3600)
-
-        if not isinstance(expires_in, (int, float)):
-            expires_in = 3600
+        bundle: dict[str, Any] = {
+            "weaves_oauth": True,
+            "provider": provider,
+            "access_token": token,
+        }
+        refresh_token = payload.get("refresh_token")
+        if isinstance(refresh_token, str) and refresh_token:
+            bundle["refresh_token"] = refresh_token
+        expires_at = token_expires_at(payload.get("expires_in"))
+        if expires_at is not None:
+            bundle["expires_at"] = expires_at
 
         return json.dumps(
-            {
-                "weaves_oauth": True,
-                "provider": provider,
-                "access_token": token,
-                "refresh_token": payload.get("refresh_token"),
-                "expires_at": (_now() + timedelta(seconds=int(expires_in))).isoformat(),
-            },
+            bundle,
             separators=(",", ":"),
         )

@@ -7,7 +7,6 @@ import hashlib
 import json
 import os
 import secrets
-from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlencode, urlsplit
 
@@ -17,6 +16,7 @@ from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from clients.integrations.mcp import is_query_tool
+from clients.integrations.oauth import token_expires_at
 from modules.integrations.catalog import CURATED_MCP_ENDPOINTS
 from modules.integrations.http.oauth_context import OAuthContextBase
 from shared.errors import PluginGatewayError
@@ -300,8 +300,6 @@ class McpOAuthMixin(OAuthContextBase):
         token_data: dict[str, Any], temporary: dict[str, Any]
     ) -> dict[str, Any]:
         """Build an encrypted token bundle understood by the runtime resolver."""
-        expires_in = token_data.get("expires_in")
-        seconds = int(expires_in) if isinstance(expires_in, (int, float)) else 3600
         bundle: dict[str, Any] = {
             "weaves_oauth": True,
             "provider": "mcp",
@@ -309,8 +307,10 @@ class McpOAuthMixin(OAuthContextBase):
             "client_id": temporary["client_id"],
             "token_url": temporary["token_endpoint"],
             "resource": temporary["resource"],
-            "expires_at": (datetime.now(UTC) + timedelta(seconds=seconds)).isoformat(),
         }
+        expires_at = token_expires_at(token_data.get("expires_in"))
+        if expires_at is not None:
+            bundle["expires_at"] = expires_at
         for key in ("refresh_token", "client_secret"):
             value = token_data.get(key) or temporary.get(key)
             if isinstance(value, str) and value:
