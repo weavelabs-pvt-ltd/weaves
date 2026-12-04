@@ -22,10 +22,31 @@ scripts/private_beta_gate.py` prints the read-only private-beta gate report.
 Server configuration lives in `/opt/weaves/singlevm`. `runtime.env` is root-only
 and contains the generated database secret, the encryption key and image refs.
 Caddy certificates and PostgreSQL use separate persistent Docker volumes.
-Logs rotate at 3 × 10 MB per container. API and worker use four database pool
+Container logs go to the VM's system journal (see Logs). API and worker use four database pool
 connections each. `WEAVES_SEED_LOCAL_DEFAULTS=false` prevents local demo
 accounts, agents and workflows from appearing after restarts. Local development
 keeps its existing default example data.
+
+## Logs
+
+Every container logs to the VM's system journal (`journald`, Docker's `journald` driver),
+tagged with the container name. A deploy recreates the containers; their logs stay.
+The journal is on the VM's disk (`/var/log/journal`) and bounds itself (by default 10% of
+the disk, at most 4 GB; oldest entries go first). It is not a backup: losing the disk loses
+the logs.
+
+```sh
+# One request, turn or Slack event, across restarts and deploys (ids are in every log line):
+sudo journalctl -t weaves-single-product-worker-1 --since "2 days ago" -o cat | grep <request_id>
+# The worker since a time, as the JSON lines the services write:
+sudo journalctl -t weaves-single-product-worker-1 --since "2026-11-28 21:00" --until "2026-11-28 21:30" -o cat
+# Live, as before:
+sudo docker logs -f weaves-single-product-api-1
+```
+
+A container picks the journal up when it is next recreated: the API and worker on the next
+backend deploy, the frontend on the next frontend deploy. PostgreSQL and the gateway keep
+their previous log files until they are recreated; nothing restarts them for this.
 
 ## Database row-level security (opt-in)
 
