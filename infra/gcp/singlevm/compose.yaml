@@ -30,11 +30,13 @@ x-connectors-worker: &connectors_worker
   WEAVES_MCP_ALLOWED_HOSTS: ${WEAVES_MCP_ALLOWED_HOSTS:-}
 x-defaults: &defaults
   restart: unless-stopped
+  # The VM's system journal, not a file inside the container: a deploy recreates the
+  # containers, and their logs must outlive them (README "Logs"). The journal bounds
+  # its own disk use; `docker logs` keeps working.
   logging:
-    driver: json-file
+    driver: journald
     options:
-      max-size: 10m
-      max-file: "3"
+      tag: "{{.Name}}"
 services:
   postgres:
     <<: *defaults
