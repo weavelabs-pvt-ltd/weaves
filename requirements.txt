@@ -1,3 +1,5 @@
+# Exact versions come from constraints.txt, so every install (image, CI, a laptop) gets the same packages.
+-c constraints.txt
 fastapi>=0.115,<1
 httpx>=0.27,<1
 httpcore>=1.0.9,<1.1
