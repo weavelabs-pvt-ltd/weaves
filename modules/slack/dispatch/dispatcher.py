@@ -289,6 +289,9 @@ class SlackDispatcher:
             return self._drop(event, result.reason or "dropped", intent.kind.value)
         if not self._done(event, intent, result.kind.value):
             return 0
+        if result.kind is TaskKind.NO_MODEL:
+            self._say_no_model(installation, event)
+            return 1
         neutral = result.reason in ("platform_paused", "org_unavailable", "bot_paused")
         if neutral and not self._throttle.allow(
             installation.team_id, event.channel_id or "", self._clock()

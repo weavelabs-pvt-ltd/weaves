@@ -127,6 +127,7 @@ def _review_flow(runtime: LocalPlatformRuntime, gates: DispatchGates) -> ReviewF
         tasks=runtime.task_service,
         book=ReviewBook(runtime.slack_threads),
         recorder=DecisionRecorder(runtime.audit_events),
+        model=_model_connectivity(runtime),
     )
 
 
@@ -258,6 +259,7 @@ def _task_flow(
         links=links,
         unit_of_work=runtime._unit_of_work,
         lock=runtime._advisory_transaction_lock,
+        model=_model_connectivity(runtime),
     )
 
 

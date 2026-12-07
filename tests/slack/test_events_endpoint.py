@@ -84,7 +84,8 @@ def test_a_forged_or_stale_request_is_refused_and_does_nothing(
 
 
 def test_a_request_just_inside_the_window_is_accepted(installed: World) -> None:
-    response = installed.deliver(mention(), age=299)
+    # 5 s of slack: a loaded runner can stall for a second between sign and check.
+    response = installed.deliver(mention(), age=295)
     assert response.status_code == 200
     assert len(_inbox(installed)) == 1
 

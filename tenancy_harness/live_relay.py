@@ -35,6 +35,24 @@ def validate(body):
         raise HTTPException(400, "Unsupported or oversized live testing payload")
 
 
+def upstream_error(response):
+    """One diagnostic line for a refused call: status, error type, short message.
+
+    Anthropic's error message describes the request (never the key); it is cut
+    short and goes only to the relay's own log, which stays in the private run
+    directory.
+    """
+    try:
+        error = response.json().get("error", {})
+        kind, message = str(error.get("type", "")), str(error.get("message", ""))
+    except ValueError:
+        kind, message = "unparsed", ""
+    return (
+        f"relay upstream status={response.status_code} type={kind[:60]} "
+        f"message={message[:300]!r}"
+    )
+
+
 app = FastAPI()
 
 
@@ -68,6 +86,7 @@ async def relay(request: Request):
         if reservation:
             if response.status_code != 200:
                 ledger.uncertain(reservation)
+                print(upstream_error(response), flush=True)
             else:
                 ledger.settle(
                     reservation, body["model"], response.json().get("usage", {})

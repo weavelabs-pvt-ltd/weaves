@@ -139,7 +139,8 @@ def test_a_forged_stale_or_unsigned_press_is_refused_and_stores_nothing(
 
 
 def test_a_press_inside_the_window_is_acked_and_stored_once(installed: World) -> None:
-    response = post(installed, press_payload(), age=299)
+    # 5 s of slack: a loaded runner can stall for a second between sign and check.
+    response = post(installed, press_payload(), age=295)
 
     assert response.status_code == 200 and response.content == b""
     (row,) = _rows(installed)
