@@ -27,14 +27,24 @@ from infrastructure.secrets.keyring import (
     keyring_from_environment,
     reencrypt_batch,
     secrets_by_key,
+    unreadable_secrets,
 )
+
+DESCRIPTION = "Report or apply the move of stored secrets onto the current key."
+
+
+def _batch_size(value: str) -> int:
+    size = int(value)
+    if size < 1:
+        raise argparse.ArgumentTypeError("must be at least 1")
+    return size
 
 
 def main() -> None:
     """Default to a read-only report; re-encryption needs ``--apply``."""
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(description=DESCRIPTION)
     parser.add_argument("--apply", action="store_true")
-    parser.add_argument("--batch-size", type=int, default=500)
+    parser.add_argument("--batch-size", type=_batch_size, default=500)
     args = parser.parse_args()
     database_url = os.environ.get("DATABASE_URL", "").strip()
     if not database_url:
@@ -43,7 +53,6 @@ def main() -> None:
     if keyring is None:
         parser.error("WEAVES_SECRET_ENCRYPTION_KEY is not set")
     moved = 0
-    unreadable: list[str] = []
     with psycopg.connect(database_url) as connection:
         if args.apply:
             after = ""
@@ -51,7 +60,6 @@ def main() -> None:
                 batch = reencrypt_batch(connection, keyring, args.batch_size, after)
                 connection.commit()
                 moved += batch.moved
-                unreadable.extend(batch.unreadable)
                 after = batch.last_ref
                 if batch.scanned < args.batch_size:
                     break
@@ -63,7 +71,7 @@ def main() -> None:
             "secrets_by_key_id": secrets_by_key(connection),
             "reencrypted": moved,
             # Opaque references only: these need a key that is not configured.
-            "unreadable_secret_refs": unreadable,
+            "unreadable_secret_refs": list(unreadable_secrets(connection, keyring)),
         }
     print(json.dumps(report, indent=2, sort_keys=True))
 

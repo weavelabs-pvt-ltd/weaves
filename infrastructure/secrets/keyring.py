@@ -125,6 +125,27 @@ def reencrypt_batch(
     return RotationBatch(len(rows), moved, tuple(unreadable), last)
 
 
+def unreadable_secrets(connection: Any, keyring: SecretKeyring) -> tuple[str, ...]:
+    """References of stored secrets that no configured key can decrypt.
+
+    Read-only: it writes nothing and takes no row locks.
+    """
+    if not _has_secret_table(connection):
+        return ()
+    rows = connection.execute(
+        "SELECT secret_ref, ciphertext FROM product_secrets "
+        "WHERE key_id IS DISTINCT FROM %s ORDER BY secret_ref",
+        (keyring.current_key_id,),
+    ).fetchall()
+    unreadable: list[str] = []
+    for secret_ref, ciphertext in rows:
+        try:
+            keyring.decrypt(bytes(ciphertext))
+        except SecretStoreUnavailable:
+            unreadable.append(str(secret_ref))
+    return tuple(unreadable)
+
+
 def secrets_by_key(connection: Any) -> dict[str, int]:
     """How many stored secrets each key id holds (``none`` for unlabelled rows)."""
     if not _has_secret_table(connection):
