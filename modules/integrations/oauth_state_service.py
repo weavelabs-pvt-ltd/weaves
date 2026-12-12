@@ -5,11 +5,12 @@ from __future__ import annotations
 import secrets
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal
+from typing import Any
 
 from application.ports.repository import Repository
 from application.ports.secrets import SecretStore
 from contracts.v1 import OAuthAuthorizationState, Permission
+from contracts.v1.oauth import OAuthProvider, OAuthStep
 from modules.auth.credential_service import CredentialService
 from shared.request_context import (
     effective_org_id,
@@ -48,12 +49,10 @@ class OAuthStateService:
 
     def create_state(
         self,
-        provider: Literal["github", "slack", "slack_bot", "jira", "mcp"],
+        provider: OAuthProvider,
         configuration: dict[str, Any],
         *,
-        step: Literal[
-            "authorize", "github_install", "resource_selection"
-        ] = "authorize",
+        step: OAuthStep = "authorize",
         secret_ref: str | None = None,
     ) -> OAuthAuthorizationState:
         """Create a ten-minute state record tied to the active workspace."""
@@ -78,10 +77,8 @@ class OAuthStateService:
     def consume_state(
         self,
         value: str,
-        provider: Literal["github", "slack", "slack_bot", "jira", "mcp"],
-        step: Literal[
-            "authorize", "github_install", "resource_selection"
-        ] = "authorize",
+        provider: OAuthProvider,
+        step: OAuthStep = "authorize",
     ) -> OAuthAuthorizationState:
         """Consume and validate one state value, rejecting replay and expiry."""
         try:

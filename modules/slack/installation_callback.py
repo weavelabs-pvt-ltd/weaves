@@ -7,12 +7,20 @@ installation of the same workspace still holds it: Slack issues an app one bot
 token per workspace (token rotation is off), so the "new" token of a refused
 reinstall is the live token of the organization that holds the workspace, and
 revoking it would cut that organization's bot off.
+
+The callback lands on the API host, where the browser that started the install
+holds no Weaves session, so it does not bind the workspace itself. It holds the
+token under a one-time confirmation and sends the browser back to the app, which
+confirms from its signed-in session. Only the admin who started the install can
+confirm it; an install link sent to someone else ends with its token revoked.
 """
 
 from __future__ import annotations
 
 import logging
-from dataclasses import replace
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import asdict, replace
 from typing import Any
 from urllib.parse import urlencode
 
@@ -27,16 +35,27 @@ from modules.slack.installation_payload import (
 )
 from modules.slack.installation_service import SECRET_PURPOSE, SlackInstallationService
 from shared.clock import new_id
-from shared.request_context import system_scope
+from shared.request_context import (
+    effective_org_id,
+    effective_principal_id,
+    reset_request_principal,
+    set_request_identity,
+    system_scope,
+)
 
 logger = logging.getLogger("product.slack")
+PENDING_SECRET_PURPOSE = "slack_bot_token_pending"
 
 
-def _redirect(service: SlackInstallationService, ok: bool, reason: str | None) -> str:
-    query: dict[str, str] = {"slack_install": "ok" if ok else "failed"}
+def _outcome(ok: bool, reason: str | None) -> dict[str, str]:
+    outcome = {"slack_install": "ok" if ok else "failed"}
     if reason:
-        query["slack_error"] = reason
-    return f"{service.settings.frontend}/?{urlencode(query)}#connections"
+        outcome["slack_error"] = reason
+    return outcome
+
+
+def _redirect(service: SlackInstallationService, outcome: dict[str, str]) -> str:
+    return f"{service.settings.frontend}/?{urlencode(outcome)}#connections"
 
 
 def _consume(service: SlackInstallationService, state: str) -> OAuthAuthorizationState:
@@ -51,27 +70,147 @@ def complete_install(
     try:
         record = _consume(service, state)
     except ValueError:
-        return _redirect(service, False, "invalid_state")
+        return _redirect(service, _outcome(False, "invalid_state"))
     if error or not code or not service.settings.install_available:
-        return _redirect(service, False, "authorization_denied")
+        return _redirect(service, _outcome(False, "authorization_denied"))
     try:
         service.state_service.authorize_state_principal(record)
         service.credentials.authorize_organization(
             record.principal_id, Permission.ORGANIZATIONS_ADMIN
         )
     except PermissionError:
-        return _redirect(service, False, "not_permitted")
+        return _redirect(service, _outcome(False, "not_permitted"))
     try:
         payload = _exchange(service, code)
     except SlackApiError:
-        return _redirect(service, False, "token_exchange")
+        return _redirect(service, _outcome(False, "token_exchange"))
     try:
         install = parse_install(payload)
     except InstallRefused as refused:
         _revoke_quietly(service, token_of(payload))
-        return _redirect(service, False, refused.reason)
-    reason = _bind(service, record, install)
-    return _redirect(service, reason is None, reason)
+        return _redirect(service, _outcome(False, refused.reason))
+    return _redirect(service, _hold_for_confirmation(service, install))
+
+
+def _hold_for_confirmation(
+    service: SlackInstallationService, install: BotInstall
+) -> dict[str, str]:
+    """Keep the token for ten minutes, until the installer confirms in the app."""
+    ref: str | None = None
+    try:
+        ref = service.secrets.put(
+            install.access_token,
+            purpose=PENDING_SECRET_PURPOSE,
+            owner_ref=install.team_id,
+        )
+        pending = service.state_service.create_state(
+            "slack_bot",
+            _install_fields(install),
+            step="install_confirmation",
+            secret_ref=ref,
+        )
+    except Exception as error:
+        logger.error("slack_install_hold_failed kind=%s", type(error).__name__)
+        if ref is not None:
+            service.secrets.delete(ref)
+        _release_unbound_token(service, install)
+        return _outcome(False, "storage_failed")
+    return {"slack_install": "confirm", "slack_setup": pending.oauth_state_id}
+
+
+def confirm_install(service: SlackInstallationService, setup_id: str) -> dict[str, str]:
+    """Bind a held install for its own installer; anyone else ends it."""
+    principal = service.credentials.authenticate_principal(
+        effective_principal_id("local-developer")
+    )
+    org_id = effective_org_id()
+    try:
+        with system_scope("oauth"):
+            record = service.state_service.consume_state(
+                setup_id, "slack_bot", "install_confirmation"
+            )
+    except ValueError:
+        return _outcome(False, "invalid_state")
+    with _as_installer(record):
+        install = _take_held_install(service, record)
+        if install is None:
+            return _outcome(False, "storage_failed")
+        if record.principal_id != principal or record.org_id != org_id:
+            logger.warning(
+                "slack_install_confirmation_refused reason=started_elsewhere"
+            )
+            _release_unbound_token(service, install)
+            return _outcome(False, "started_elsewhere")
+        try:
+            service.credentials.authorize_organization(
+                principal, Permission.ORGANIZATIONS_ADMIN
+            )
+        except PermissionError:
+            _release_unbound_token(service, install)
+            return _outcome(False, "not_permitted")
+        reason = _bind(service, record, install)
+    return _outcome(reason is None, reason)
+
+
+@contextmanager
+def _as_installer(record: OAuthAuthorizationState) -> Iterator[None]:
+    """Act in the installer's organization, where the held token and binding live."""
+    token = set_request_identity(
+        record.principal_id, record.org_id, record.workspace_id
+    )
+    try:
+        yield
+    finally:
+        reset_request_principal(token)
+
+
+def _install_fields(install: BotInstall) -> dict[str, Any]:
+    fields = asdict(install)
+    del fields["access_token"]
+    fields["scopes"] = list(install.scopes)
+    return fields
+
+
+def _take_held_install(
+    service: SlackInstallationService, record: OAuthAuthorizationState
+) -> BotInstall | None:
+    """Read the held token once and forget it; the binding stores its own copy."""
+    if not record.secret_ref:
+        return None
+    try:
+        token = service.secrets.get(record.secret_ref)
+    except Exception as error:
+        logger.error("slack_install_held_token_missing kind=%s", type(error).__name__)
+        return None
+    finally:
+        service.secrets.delete(record.secret_ref)
+    fields = dict(record.configuration)
+    return BotInstall(
+        access_token=token,
+        team_id=str(fields["team_id"]),
+        bot_user_id=str(fields["bot_user_id"]),
+        team_name=_optional(fields.get("team_name")),
+        enterprise_id=_optional(fields.get("enterprise_id")),
+        app_id=_optional(fields.get("app_id")),
+        scopes=_scopes(fields.get("scopes")),
+        slack_user=_optional(fields.get("slack_user")),
+    )
+
+
+def _scopes(value: Any) -> tuple[str, ...]:
+    return tuple(str(scope) for scope in value) if isinstance(value, list) else ()
+
+
+def _optional(value: Any) -> str | None:
+    return value if isinstance(value, str) else None
+
+
+def _release_unbound_token(
+    service: SlackInstallationService, install: BotInstall
+) -> None:
+    """Revoke a token no organization will hold, unless the workspace holder has it."""
+    if not _token_held_by_installation(service, install.team_id):
+        _revoke_quietly(service, install.access_token)
 
 
 def _exchange(service: SlackInstallationService, code: str) -> dict[str, Any]:
@@ -149,8 +288,7 @@ def _bind(
         result = None
     if result is None or result.outcome == "conflict" or result.installation is None:
         service.secrets.delete(ref)
-        if not _token_held_by_installation(service, install.team_id):
-            _revoke_quietly(service, install.access_token)
+        _release_unbound_token(service, install)
         return "storage_failed" if result is None else "workspace_already_connected"
     if result.previous_secret_ref:
         # Reinstall by the same organization rotates the token: the old one goes.

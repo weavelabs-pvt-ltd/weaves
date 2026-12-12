@@ -8,7 +8,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import httpx
 import pytest
@@ -28,6 +28,7 @@ BOT_TOKEN = "xoxb-test-bot-token-must-never-leak"
 EVENTS = "/api/v0/slack/events"
 START = "/api/v0/oauth/slack/install"
 CALLBACK = "/api/v0/oauth/slack/install/callback"
+CONFIRM = "/api/v0/oauth/slack/install/confirm"
 STATUS = "/api/v0/organization/slack"
 
 
@@ -124,16 +125,37 @@ class World:
         return self.client.post(EVENTS, content=body, headers=headers)
 
     def install(self, org: Org | None = None, code: str = "code-1") -> httpx.Response:
-        """Run start and callback as ``org`` (alpha by default)."""
+        """Run start, callback and the app's confirmation as ``org`` (alpha default).
+
+        Returns the redirect the person finally sees, as the callback used to.
+        """
         org = org or self.alpha
         started = self.client.get(START, headers=org.headers)
         assert started.status_code == 200, started.text
         query = parse_qs(urlsplit(started.json()["authorization_url"]).query)
-        return self.client.get(
+        callback = self.client.get(
             CALLBACK,
             params={"code": code, "state": query["state"][0]},
             follow_redirects=False,
         )
+        return self.confirm(callback, org)
+
+    def confirm(
+        self, callback: httpx.Response, org: Org | None = None
+    ) -> httpx.Response:
+        """Do what the app does with a held install: confirm it as ``org``."""
+        location = callback.headers.get("location", "")
+        query = parse_qs(urlsplit(location).query)
+        if query.get("slack_install") != ["confirm"]:
+            return callback
+        confirmed = self.client.post(
+            CONFIRM,
+            json={"setup_id": query["slack_setup"][0]},
+            headers=(org or self.alpha).headers,
+        )
+        assert confirmed.status_code == 200, confirmed.text
+        final = f"{location.split('?')[0]}?{urlencode(confirmed.json())}#connections"
+        return httpx.Response(303, headers={"location": final})
 
     def status(self, org: Org | None = None) -> dict[str, Any]:
         """The status view for ``org``."""
