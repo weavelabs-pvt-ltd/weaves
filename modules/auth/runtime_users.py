@@ -74,6 +74,7 @@ class WorkspaceUserRuntimeHost(ABC):
 class WorkspaceUserRuntimeMixin(WorkspaceUserRuntimeHost):
     """Implement user activation, suspension, and workspace access."""
 
+    @serialized_administration
     def create_workspace_user(
         self,
         *,

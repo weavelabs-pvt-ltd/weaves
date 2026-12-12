@@ -9,12 +9,14 @@ minting a service account or provisioning a user with it.
 from __future__ import annotations
 
 from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
 from apps.api.app import create_app
+from modules.auth import permission_delegation
 from tests.support.organizations import onboard
 from tests.support.runtime import LocalPlatformRuntime
 
@@ -24,7 +26,8 @@ PEOPLE_ADMIN = ["users.manage", "roles.manage", "tasks.view"]
 @pytest.fixture
 def world() -> Iterator[dict[str, Any]]:
     """An owner, and a service account the owner made an org-wide people admin."""
-    with TestClient(create_app(LocalPlatformRuntime())) as client:
+    runtime = LocalPlatformRuntime()
+    with TestClient(create_app(runtime)) as client:
         body = onboard(
             client,
             name="Delegation Org",
@@ -66,6 +69,7 @@ def world() -> Iterator[dict[str, Any]]:
             },
             "delegate_principal_id": account.json()["principal"]["id"],
             "workspace_id": workspace_id,
+            "guard": runtime.organization_administration_service.guard,
         }
 
 
@@ -175,3 +179,55 @@ def test_owner_can_still_grant_anything_it_holds(world) -> None:
     )
 
     assert response.status_code == 201, response.text
+
+
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        ("/api/v0/roles", {"name": "Readers", "permissions": ["tasks.view"]}),
+        (
+            "/api/v0/service-accounts",
+            {"name": "reader bot", "permissions": ["tasks.view"]},
+        ),
+        (
+            "/api/v0/users",
+            {
+                "email": "reader@delegation.test",
+                "display_name": "Reader",
+                "permissions": ["tasks.view"],
+            },
+        ),
+    ],
+    ids=["role", "service_account", "user"],
+)
+def test_the_grant_check_holds_the_organization_administration_lock(
+    world, monkeypatch, path: str, body: dict[str, Any]
+) -> None:
+    """Otherwise a revocation can commit between the check and the grant."""
+    guard = world["guard"]
+    held = {"depth": 0, "checked_while_held": []}
+    original_mutation = guard.mutation
+
+    @contextmanager
+    def tracked_mutation() -> Iterator[None]:
+        with original_mutation():
+            held["depth"] += 1
+            try:
+                yield
+            finally:
+                held["depth"] -= 1
+
+    original_check = permission_delegation.require_grantable
+
+    def tracked_check(**kwargs: Any) -> None:
+        held["checked_while_held"].append(held["depth"] > 0)
+        original_check(**kwargs)
+
+    monkeypatch.setattr(guard, "mutation", tracked_mutation)
+    for module in ("runtime_memberships", "runtime_credentials", "runtime_users"):
+        monkeypatch.setattr(f"modules.auth.{module}.require_grantable", tracked_check)
+
+    response = world["client"].post(path, headers=world["delegate"], json=body)
+
+    assert response.status_code == 201, response.text
+    assert held["checked_while_held"] == [True]

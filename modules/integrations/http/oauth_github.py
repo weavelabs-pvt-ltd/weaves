@@ -104,16 +104,11 @@ class OAuthGitHubMixin(OAuthContextBase):
                 "installations",
             )
         except (httpx.HTTPError, ValueError, AttributeError) as exc:
-            status = (
-                exc.response.status_code
-                if isinstance(exc, httpx.HTTPStatusError)
-                else None
-            )
             logger.warning(
                 "GitHub OAuth installation rejected: user installations lookup failed "
                 "exception=%s status=%s",
                 type(exc).__name__,
-                status,
+                _github_status(exc),
             )
             self._delete_temporary_secret(record.secret_ref)
             return self.finish("github", "failed", "installation")
@@ -143,9 +138,10 @@ class OAuthGitHubMixin(OAuthContextBase):
         except Exception as exc:
             logger.warning(
                 "GitHub OAuth installation rejected while validating repository access "
-                "exception=%s code=%s",
+                "exception=%s code=%s status=%s",
                 type(exc).__name__,
                 getattr(exc, "code", "unknown"),
+                _github_status(exc),
             )
             self._delete_temporary_secret(record.secret_ref)
             return self.finish("github", "failed", "resource_discovery")
@@ -201,6 +197,11 @@ class OAuthGitHubMixin(OAuthContextBase):
         """Delete the temporary user token when a GitHub flow ends."""
         if secret_ref:
             self.dependencies.secret_store.delete(secret_ref)
+
+
+def _github_status(exc: Exception) -> int | None:
+    """Return the HTTP status GitHub answered with, when the failure was one."""
+    return exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
 
 
 def _owns_installation(rows: list[Any], installation_id: str) -> bool:

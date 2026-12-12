@@ -10,6 +10,7 @@ organization and pick every private repository in it.
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Iterator
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -31,6 +32,7 @@ class FakeGitHub:
 
     def __init__(self) -> None:
         self.requests: list[httpx.Request] = []
+        self.repositories_status = 200
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -49,7 +51,8 @@ class FakeGitHub:
             )
         if path == f"/user/installations/{INSTALLATION_ID}/repositories":
             return httpx.Response(
-                200, json={"repositories": [{"full_name": "company-x/public-docs"}]}
+                self.repositories_status,
+                json={"repositories": [{"full_name": "company-x/public-docs"}]},
             )
         return httpx.Response(
             599, json={"unexpected": path}
@@ -153,3 +156,37 @@ def test_a_repository_outside_the_offer_cannot_be_saved(flow) -> None:
     )
 
     assert saved.status_code == 422
+
+
+def test_a_refused_repository_listing_logs_githubs_status(flow, caplog) -> None:
+    """The new user-token request must be diagnosable when GitHub refuses it."""
+    client, headers, github = flow
+    github.repositories_status = 403
+    started = client.post(
+        "/api/v0/oauth/github/start",
+        headers=headers,
+        json={"display_name": "Company X"},
+    )
+    authorized = client.get(
+        "/api/v0/oauth/github/callback",
+        params={
+            "code": "code",
+            "state": _query(started.json()["authorization_url"], "state"),
+        },
+        follow_redirects=False,
+    )
+
+    with caplog.at_level(
+        logging.WARNING, logger="modules.integrations.http.oauth_github"
+    ):
+        installed = client.get(
+            "/api/v0/oauth/github/installation",
+            params={
+                "installation_id": INSTALLATION_ID,
+                "state": _query(authorized.headers["location"], "state"),
+            },
+            follow_redirects=False,
+        )
+
+    assert "connector_error=resource_discovery" in installed.headers["location"]
+    assert any("status=403" in record.getMessage() for record in caplog.records)

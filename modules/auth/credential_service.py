@@ -16,6 +16,7 @@ from contracts.v1 import (
     RoleBinding,
     Workspace,
 )
+from modules.auth.organization_guard import OrganizationGuard
 from modules.auth.runtime_credentials import CredentialRuntimeMixin
 from shared.request_context import effective_org_id, effective_principal_id
 
@@ -23,6 +24,7 @@ from shared.request_context import effective_org_id, effective_principal_id
 class CredentialService(CredentialRuntimeMixin):
     """Authorize principals and manage service credentials with injected ports."""
 
+    administration_guard: OrganizationGuard
     api_credentials: Repository[ApiCredential]
     audit_events: Repository[AuditEvent]
     organizations: Repository[Organization]
@@ -34,6 +36,7 @@ class CredentialService(CredentialRuntimeMixin):
     def __init__(
         self,
         *,
+        administration_guard: OrganizationGuard,
         api_credentials: Repository[ApiCredential],
         audit_events: Repository[AuditEvent],
         organizations: Repository[Organization],
@@ -46,6 +49,7 @@ class CredentialService(CredentialRuntimeMixin):
         unit_of_work: Callable[[], AbstractContextManager[None]],
     ) -> None:
         """Bind credential repositories and application lifecycle callbacks."""
+        self.administration_guard = administration_guard
         self.api_credentials = api_credentials
         self.audit_events = audit_events
         self.organizations = organizations
