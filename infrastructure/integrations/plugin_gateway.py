@@ -7,7 +7,6 @@ from datetime import UTC, datetime
 from time import perf_counter
 from typing import Any
 
-from jsonschema import Draft202012Validator
 from pydantic import ValidationError
 
 from application.ports.plugin_catalog import PluginCatalog
@@ -28,6 +27,7 @@ from contracts.v1.json_data import (
     thaw_json_value,
 )
 from contracts.v1.plugin_visibility import descriptor_owners, descriptor_visible
+from contracts.v1.untrusted_schemas import validate_with_untrusted_schema
 from infrastructure.persistence.repositories import Repository
 from shared.errors import PluginGatewayError as PluginGatewayError
 
@@ -341,7 +341,7 @@ def _validate_payload(
         limit = 16_384 if label == "input" else 65_536
         if len(json.dumps(payload, allow_nan=False)) > limit:
             raise ValueError(f"{label} exceeds size limit")
-        Draft202012Validator(schema).validate(payload)
+        validate_with_untrusted_schema(payload, schema)
     except Exception as exc:
         raise PluginGatewayError(
             f"plugin.{label}_invalid", f"Capability {label} is invalid"

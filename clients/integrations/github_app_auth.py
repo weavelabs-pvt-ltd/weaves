@@ -46,24 +46,15 @@ class GitHubAppTokenProvider:
             )
         return self._installation_token(installation_id, repositories)
 
-    def installation_discovery_token(self, installation_id: str) -> str:
-        """Mint a temporary token for post-install repository discovery only."""
-        return self._installation_token(installation_id, None)
-
     def _installation_token(
-        self, installation_id: str, repositories: tuple[str, ...] | None
+        self, installation_id: str, repositories: tuple[str, ...]
     ) -> str:
         if not self.configured:
             raise PluginGatewayError(
                 "plugin.oauth_unavailable",
                 "GitHub App authentication is not configured",
             )
-        selected = tuple(sorted(set(repositories or ())))
-        if repositories is not None and not selected:
-            raise PluginGatewayError(
-                "plugin.configuration_invalid",
-                "GitHub installation has no repositories",
-            )
+        selected = tuple(sorted(set(repositories)))
         cache_key = (installation_id, selected)
         now = datetime.now(UTC)
         with self._lock:
@@ -77,10 +68,9 @@ class GitHubAppTokenProvider:
                 "contents": "read",
                 "issues": "read",
                 "pull_requests": "read",
-            }
+            },
+            "repositories": repo_names,
         }
-        if repositories is not None:
-            token_request["repositories"] = repo_names
         try:
             response = self._client.post(
                 f"{self._api_base_url}/app/installations/{installation_id}/access_tokens",

@@ -30,16 +30,16 @@ def freeze_json_value(value: Any, field_name: str = "value") -> Any:
 
 
 def validate_json_schema(value: Any, field_name: str) -> Any:
-    """Validate a schema against JSON Schema Draft 2020-12 and freeze it."""
-    from jsonschema import Draft202012Validator
-    from jsonschema.exceptions import SchemaError
+    """Validate a tenant- or tool-supplied JSON Schema (Draft 2020-12) and freeze it.
+
+    The schema must also be safe to apply later (see ``untrusted_schemas``).
+    """
+    from contracts.v1.untrusted_schemas import check_untrusted_schema
 
     try:
-        Draft202012Validator.check_schema(value)
-    except SchemaError as exc:
-        raise ValueError(
-            f"{field_name} must be a valid JSON Schema: {exc.message}"
-        ) from exc
+        check_untrusted_schema(value)
+    except ValueError as exc:
+        raise ValueError(f"{field_name} {exc}") from exc
     return freeze_json_value(value, field_name)
 
 

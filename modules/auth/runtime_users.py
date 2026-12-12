@@ -25,6 +25,7 @@ from contracts.v1 import (
 )
 from modules.auth.administration_transaction import serialized_administration
 from modules.auth.organization_guard import OrganizationGuard
+from modules.auth.permission_delegation import require_grantable
 from modules.auth.role_presets import validate_role_preset_scope
 from modules.limits.service import AdmissionService
 from shared.clock import new_id as _id
@@ -98,6 +99,13 @@ class WorkspaceUserRuntimeMixin(WorkspaceUserRuntimeHost):
         normalized_email = email.strip().casefold()
         self._ensure_user_email_available(normalized_email)
         role = self._resolve_workspace_user_role(display_name, role_id, permissions)
+        require_grantable(
+            roles=self.roles,
+            role_bindings=self.role_bindings,
+            actor_principal_id=requested_by_principal_id,
+            permissions=role.permissions,
+            workspace_id=effective_workspace_id(),
+        )
         timestamp = _now()
         user = User(
             id=_id(),
