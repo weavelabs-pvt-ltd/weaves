@@ -6,7 +6,11 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from application.ports.limits import LimitPolicy
-from apps.api.slack_wiring import SlackRouteServices, build_slack_route_services
+from apps.api.slack_wiring import (
+    SlackRouteServices,
+    build_slack_route_services,
+    slack_hold_releaser,
+)
 from apps.platform_runtime import LocalPlatformRuntime
 from modules.agents.runtime_lifecycle import AgentService
 from modules.auth.account_organizations import AccountOrganizationService
@@ -102,6 +106,8 @@ def build_api_route_services(runtime: LocalPlatformRuntime) -> ApiRouteServices:
             states=runtime.oauth_authorization_states,
             credential_service=runtime.credential_service,
             secret_store=runtime.secret_store,
+            # Expired states are swept here too, including held Slack installs.
+            release_expired=slack_hold_releaser(runtime),
         ),
         secret_store=runtime.secret_store,
         connection_service=runtime.integration_connection_service,

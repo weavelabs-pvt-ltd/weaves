@@ -18,8 +18,6 @@ confirm it; an install link sent to someone else ends with its token revoked.
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator
-from contextlib import contextmanager
 from dataclasses import asdict, replace
 from typing import Any
 from urllib.parse import urlencode
@@ -27,6 +25,11 @@ from urllib.parse import urlencode
 from application.ports.slack import SlackInstallation
 from clients.slack.errors import SlackApiError
 from contracts.v1 import OAuthAuthorizationState, Permission
+from modules.slack.held_installs import (
+    as_installer,
+    release_unbound_token,
+    revoke_quietly,
+)
 from modules.slack.installation_payload import (
     BotInstall,
     InstallRefused,
@@ -38,8 +41,6 @@ from shared.clock import new_id
 from shared.request_context import (
     effective_org_id,
     effective_principal_id,
-    reset_request_principal,
-    set_request_identity,
     system_scope,
 )
 
@@ -87,7 +88,7 @@ def complete_install(
     try:
         install = parse_install(payload)
     except InstallRefused as refused:
-        _revoke_quietly(service, token_of(payload))
+        revoke_quietly(service.api, token_of(payload))
         return _redirect(service, _outcome(False, refused.reason))
     return _redirect(service, _hold_for_confirmation(service, install))
 
@@ -113,7 +114,9 @@ def _hold_for_confirmation(
         logger.error("slack_install_hold_failed kind=%s", type(error).__name__)
         if ref is not None:
             service.secrets.delete(ref)
-        _release_unbound_token(service, install)
+        release_unbound_token(
+            service.api, service.store, install.team_id, install.access_token
+        )
         return _outcome(False, "storage_failed")
     return {"slack_install": "confirm", "slack_setup": pending.oauth_state_id}
 
@@ -131,7 +134,7 @@ def confirm_install(service: SlackInstallationService, setup_id: str) -> dict[st
             )
     except ValueError:
         return _outcome(False, "invalid_state")
-    with _as_installer(record):
+    with as_installer(record):
         install = _take_held_install(service, record)
         if install is None:
             return _outcome(False, "storage_failed")
@@ -139,29 +142,21 @@ def confirm_install(service: SlackInstallationService, setup_id: str) -> dict[st
             logger.warning(
                 "slack_install_confirmation_refused reason=started_elsewhere"
             )
-            _release_unbound_token(service, install)
+            release_unbound_token(
+                service.api, service.store, install.team_id, install.access_token
+            )
             return _outcome(False, "started_elsewhere")
         try:
             service.credentials.authorize_organization(
                 principal, Permission.ORGANIZATIONS_ADMIN
             )
         except PermissionError:
-            _release_unbound_token(service, install)
+            release_unbound_token(
+                service.api, service.store, install.team_id, install.access_token
+            )
             return _outcome(False, "not_permitted")
         reason = _bind(service, record, install)
     return _outcome(reason is None, reason)
-
-
-@contextmanager
-def _as_installer(record: OAuthAuthorizationState) -> Iterator[None]:
-    """Act in the installer's organization, where the held token and binding live."""
-    token = set_request_identity(
-        record.principal_id, record.org_id, record.workspace_id
-    )
-    try:
-        yield
-    finally:
-        reset_request_principal(token)
 
 
 def _install_fields(install: BotInstall) -> dict[str, Any]:
@@ -205,14 +200,6 @@ def _optional(value: Any) -> str | None:
     return value if isinstance(value, str) else None
 
 
-def _release_unbound_token(
-    service: SlackInstallationService, install: BotInstall
-) -> None:
-    """Revoke a token no organization will hold, unless the workspace holder has it."""
-    if not _token_held_by_installation(service, install.team_id):
-        _revoke_quietly(service, install.access_token)
-
-
 def _exchange(service: SlackInstallationService, code: str) -> dict[str, Any]:
     settings = service.settings
     return service.api.oauth_v2_access(
@@ -221,31 +208,6 @@ def _exchange(service: SlackInstallationService, code: str) -> dict[str, Any]:
         code=code,
         redirect_uri=settings.redirect_uri,
     )
-
-
-def _revoke_quietly(service: SlackInstallationService, token: str | None) -> None:
-    if token is None:
-        return
-    try:
-        service.api.auth_revoke(token)
-    except Exception as error:
-        logger.warning("slack_revoke_failed kind=%s", type(error).__name__)
-
-
-def _token_held_by_installation(
-    service: SlackInstallationService, team_id: str
-) -> bool:
-    """Whether an installation of ``team_id`` still holds the app's bot token.
-
-    When the lookup itself fails, the answer is yes: leaving a token unrevoked
-    costs nothing that the holder does not already have, while revoking a held
-    token disconnects a working organization.
-    """
-    try:
-        return service.store.find_by_team(team_id) is not None
-    except Exception as error:
-        logger.warning("slack_holder_lookup_failed kind=%s", type(error).__name__)
-        return True
 
 
 def _bind(
@@ -260,7 +222,7 @@ def _bind(
         )
     except Exception as error:
         logger.error("slack_secret_store_failed kind=%s", type(error).__name__)
-        _revoke_quietly(service, install.access_token)
+        revoke_quietly(service.api, install.access_token)
         return "secret_store_unavailable"
     now = service.clock()
     candidate = SlackInstallation(
@@ -288,7 +250,9 @@ def _bind(
         result = None
     if result is None or result.outcome == "conflict" or result.installation is None:
         service.secrets.delete(ref)
-        _release_unbound_token(service, install)
+        release_unbound_token(
+            service.api, service.store, install.team_id, install.access_token
+        )
         return "storage_failed" if result is None else "workspace_already_connected"
     if result.previous_secret_ref:
         # Reinstall by the same organization rotates the token: the old one goes.

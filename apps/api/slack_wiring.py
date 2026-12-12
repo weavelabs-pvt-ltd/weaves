@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from fastapi import FastAPI
 
 from apps.platform_runtime import LocalPlatformRuntime
 from clients.slack.client import SlackApiClient
-from contracts.v1 import OrganizationLifecycleState
+from contracts.v1 import OAuthAuthorizationState, OrganizationLifecycleState
 from modules.integrations.oauth_state_service import OAuthStateService
 from modules.slack.events import SlackEventIngest
+from modules.slack.held_installs import expired_hold_releaser
 from modules.slack.http.events_route import SlackEventsEndpoint, register_events_route
 from modules.slack.http.install_routes import register_install_routes
 from modules.slack.http.interactions_route import (
@@ -47,6 +49,20 @@ def _display_name(runtime: LocalPlatformRuntime, principal_id: str) -> str | Non
         return None
 
 
+def slack_hold_releaser(
+    runtime: LocalPlatformRuntime, api: SlackApiClient | None = None
+) -> Callable[[OAuthAuthorizationState], None]:
+    """The OAuth state hook that revokes a held Slack install that expired."""
+    if api is None:
+        settings = SlackInstallSettings.from_environment()
+        api = SlackApiClient(
+            runtime.http_client, api_base_url=settings.config.api_base_url
+        )
+    return expired_hold_releaser(
+        secrets=runtime.secret_store, store=runtime.slack_store, api=api
+    )
+
+
 def build_slack_route_services(runtime: LocalPlatformRuntime) -> SlackRouteServices:
     """Read the Slack settings once and wire the services (dark unless enabled)."""
     settings = SlackInstallSettings.from_environment()
@@ -59,6 +75,7 @@ def build_slack_route_services(runtime: LocalPlatformRuntime) -> SlackRouteServi
             states=runtime.oauth_authorization_states,
             credential_service=runtime.credential_service,
             secret_store=runtime.secret_store,
+            release_expired=slack_hold_releaser(runtime, api),
         ),
         credentials=runtime.credential_service,
         api=api,
@@ -114,4 +131,9 @@ def register_slack_routes(app: FastAPI, services: SlackRouteServices) -> None:
     )
 
 
-__all__ = ["SlackRouteServices", "build_slack_route_services", "register_slack_routes"]
+__all__ = [
+    "SlackRouteServices",
+    "build_slack_route_services",
+    "register_slack_routes",
+    "slack_hold_releaser",
+]

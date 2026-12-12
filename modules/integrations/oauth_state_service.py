@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import secrets
+from collections.abc import Callable
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -29,11 +30,18 @@ class OAuthStateService:
         states: Repository[OAuthAuthorizationState],
         credential_service: CredentialService,
         secret_store: SecretStore | None = None,
+        release_expired: Callable[[OAuthAuthorizationState], None] | None = None,
     ) -> None:
-        """Bind state storage to the platform identity use cases."""
+        """Bind state storage to the platform identity use cases.
+
+        ``release_expired`` runs for every expired state that still holds a secret,
+        before the secret is deleted: a provider whose held credential is still live
+        at the provider (a Slack bot token awaiting confirmation) revokes it there.
+        """
         self._states = states
         self._credential_service = credential_service
         self._secret_store = secret_store
+        self._release_expired = release_expired
 
     def authorize_current_principal(self) -> str:
         """Authorize the request's principal to manage connectors.
@@ -90,8 +98,7 @@ class OAuthStateService:
             or record.step != step
             or record.expires_at <= datetime.now(UTC)
         ):
-            if record.secret_ref and self._secret_store:
-                self._secret_store.delete(record.secret_ref)
+            self._discard_secret(record)
             raise ValueError("Authorization state is invalid or expired")
         return record
 
@@ -114,8 +121,7 @@ class OAuthStateService:
         ):
             with suppress(KeyError):
                 self._states.delete(state_id)
-            if record.secret_ref and self._secret_store:
-                self._secret_store.delete(record.secret_ref)
+            self._discard_secret(record)
             raise ValueError("Connector setup expired; start the connection again")
         if (
             record.step != "resource_selection"
@@ -132,5 +138,12 @@ class OAuthStateService:
             if expired.expires_at <= now:
                 with suppress(KeyError):
                     self._states.delete(expired.oauth_state_id)
-                if expired.secret_ref and self._secret_store:
-                    self._secret_store.delete(expired.secret_ref)
+                self._discard_secret(expired)
+
+    def _discard_secret(self, record: OAuthAuthorizationState) -> None:
+        """Release a state's held secret at its provider, then delete it here."""
+        if not record.secret_ref or not self._secret_store:
+            return
+        if self._release_expired is not None:
+            self._release_expired(record)
+        self._secret_store.delete(record.secret_ref)

@@ -8,11 +8,11 @@ from contracts.v1.base import FrozenProductContract, OpaqueId
 from contracts.v1.json_data import reject_credential_fields
 
 OAuthProvider = Literal["github", "slack", "slack_bot", "jira", "mcp"]
+# Where an OAuth transaction stands. ``install_confirmation`` holds a Slack bot
+# install that the admin who started it must confirm from their signed-in session.
 OAuthStep = Literal[
     "authorize", "github_install", "resource_selection", "install_confirmation"
 ]
-"""Where an OAuth transaction stands. ``install_confirmation`` holds a Slack bot
-install that the admin who started it must confirm from their signed-in session."""
 
 
 class OAuthAuthorizationState(FrozenProductContract):

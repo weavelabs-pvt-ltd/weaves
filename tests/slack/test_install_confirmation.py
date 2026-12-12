@@ -9,10 +9,12 @@ started it can confirm it, from their signed-in session.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
 
+from shared.request_context import system_scope
 from tests.slack.support import CALLBACK, CONFIRM, START, World
 
 
@@ -82,4 +84,38 @@ def test_confirming_needs_a_signed_in_session(world: World) -> None:
     anonymous = world.client.post(CONFIRM, json={"setup_id": setup_id})
 
     assert anonymous.status_code in {401, 403}
+    assert world.runtime.slack_store.find_by_team("T0ACME001") is None
+
+
+def _expire_holds(world: World) -> None:
+    """Move every held install's ten minutes into the past."""
+    states = world.runtime.oauth_authorization_states
+    past = datetime.now(UTC) - timedelta(minutes=1)
+    with system_scope("oauth"):
+        for record in states.list():
+            if record.step == "install_confirmation":
+                states.put(record.model_copy(update={"expires_at": past}))
+
+
+def test_a_hold_that_expires_unconfirmed_has_its_token_revoked(world: World) -> None:
+    _held(world)
+    _expire_holds(world)
+
+    # Any later OAuth start sweeps expired states.
+    world.client.get(START, headers=world.beta.headers)
+
+    assert world.api.methods() == ["oauth.v2.access", "auth.revoke"]
+    assert world.runtime.slack_store.find_by_team("T0ACME001") is None
+
+
+def test_confirming_after_the_hold_expired_revokes_and_binds_nothing(
+    world: World,
+) -> None:
+    setup_id = _held(world)
+    _expire_holds(world)
+
+    late = _confirm(world, setup_id, world.alpha.headers)
+
+    assert late.json() == {"slack_install": "failed", "slack_error": "invalid_state"}
+    assert world.api.methods() == ["oauth.v2.access", "auth.revoke"]
     assert world.runtime.slack_store.find_by_team("T0ACME001") is None

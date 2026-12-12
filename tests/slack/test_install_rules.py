@@ -53,8 +53,8 @@ def test_the_bound_organization_is_the_states_never_one_named_by_slack(
 ) -> None:
     started = world.client.get(START, headers=world.alpha.headers)
     state = parse_qs(urlsplit(started.json()["authorization_url"]).query)["state"][0]
-    # The state belongs to alpha's admin; another org cannot use it as its own,
-    # and the installed org is always the state's, never one named by Slack.
+    # The installed organization is always the state's, never one named by Slack.
+    # (Another organization confirming it: test_install_confirmation.py.)
     response = world.confirm(
         world.client.get(
             CALLBACK, params={"code": "c", "state": state}, follow_redirects=False
