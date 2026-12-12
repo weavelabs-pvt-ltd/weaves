@@ -16,6 +16,7 @@ from types import MappingProxyType
 import pytest
 from jsonschema.exceptions import ValidationError
 
+from contracts.v1 import untrusted_schemas
 from contracts.v1.json_data import validate_json_schema
 from contracts.v1.untrusted_schemas import (
     PatternBudgetExceeded,
@@ -157,7 +158,7 @@ def test_unevaluated_properties_with_pattern_properties_is_refused() -> None:
         "unevaluatedProperties": False,
     }
 
-    with pytest.raises(ValueError, match="unevaluatedProperties cannot be combined"):
+    with pytest.raises(ValueError, match="unevaluatedProperties cannot apply where"):
         validate_json_schema(schema, "output_schema")
 
 
@@ -178,3 +179,74 @@ def test_ordinary_patterns_and_additional_properties_behave_as_before() -> None:
     ):
         with pytest.raises(ValidationError):
             validate_with_untrusted_schema(invalid, schema)
+
+
+def test_a_reference_to_nothing_inside_the_schema_is_refused_when_saved() -> None:
+    schema = {"type": "object", "properties": {"a": {"$ref": "#/$defs/missing"}}}
+
+    with pytest.raises(ValueError, match="points to nothing inside the schema"):
+        validate_json_schema(schema, "output_schema")
+
+
+def test_references_resolve_against_a_nested_id_and_dynamic_anchors() -> None:
+    schema = {
+        "$defs": {"node": {"$dynamicAnchor": "node", "type": "object"}},
+        "properties": {
+            "tree": {"$dynamicRef": "#node"},
+            "part": {
+                "$id": "https://schemas.example/part",
+                "$defs": {"name": {"type": "string"}},
+                "properties": {"name": {"$ref": "#/$defs/name"}},
+            },
+        },
+    }
+
+    check_untrusted_schema(schema)
+
+
+def test_pattern_properties_elsewhere_do_not_block_unevaluated_properties() -> None:
+    schema = {
+        "type": "object",
+        "properties": {
+            "labels": {"type": "object", "patternProperties": {"^x-": {}}},
+        },
+        "unevaluatedProperties": False,
+    }
+    check_untrusted_schema(schema)
+
+    validate_with_untrusted_schema({"labels": {"x-a": 1}}, schema)
+    with pytest.raises(ValidationError):
+        validate_with_untrusted_schema({"labels": {}, "extra": 1}, schema)
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [
+        {"allOf": [{"patternProperties": {"^x": {}}}], "unevaluatedProperties": False},
+        {
+            "$defs": {"tagged": {"patternProperties": {"^x": {}}}},
+            "anyOf": [{"$ref": "#/$defs/tagged"}],
+            "unevaluatedProperties": False,
+        },
+    ],
+    ids=["allOf", "through-ref"],
+)
+def test_pattern_properties_at_the_same_object_still_block_it(schema) -> None:
+    with pytest.raises(ValueError, match="unevaluatedProperties cannot apply where"):
+        check_untrusted_schema(schema)
+
+
+def test_additional_properties_true_runs_no_extra_pattern_matches(monkeypatch) -> None:
+    calls = []
+    original = untrusted_schemas._matches
+
+    def counting(pattern: str, text: str) -> bool:
+        calls.append(text)
+        return original(pattern, text)
+
+    monkeypatch.setattr(untrusted_schemas, "_matches", counting)
+    schema = {"patternProperties": {"^x-": {}}, "additionalProperties": True}
+
+    validate_with_untrusted_schema({"x-a": 1, "b": 2}, schema)
+
+    assert sorted(calls) == ["b", "x-a"]  # patternProperties only, once per key

@@ -21,13 +21,14 @@ from __future__ import annotations
 import time
 from collections.abc import Iterator, Mapping
 from contextvars import ContextVar
-from typing import Any
+from typing import Any, Protocol
 
 import regex
 from jsonschema import Draft202012Validator, validators
 from jsonschema.exceptions import SchemaError, ValidationError
 from referencing import Registry
 from referencing.exceptions import Unresolvable
+from referencing.jsonschema import DRAFT202012
 
 from contracts.v1.json_data import thaw_json_value
 
@@ -58,6 +59,24 @@ _SUBSCHEMA_MAP_KEYWORDS = (
     "patternProperties",
     "properties",
 )
+# Applicators that evaluate the same instance location as the schema holding them,
+# and so feed its unevaluatedProperties (with $ref and $dynamicRef, followed below).
+_IN_PLACE_KEYWORDS = ("if", "then", "else")
+_IN_PLACE_LIST_KEYWORDS = ("allOf", "anyOf", "oneOf")
+_IN_PLACE_MAP_KEYWORDS = ("dependentSchemas",)
+_REFERENCE_KEYWORDS = ("$ref", "$dynamicRef")
+
+
+class _Resolver(Protocol):
+    """The part of ``referencing``'s resolver used here (it exports no public type)."""
+
+    def lookup(self, ref: str) -> Any:
+        """Resolve a reference against the current base URI."""
+        ...
+
+    def in_subresource(self, subresource: Any) -> _Resolver:
+        """Return a resolver whose base URI is the subresource's ``$id``."""
+        ...
 
 
 class PatternBudgetExceeded(ValueError):
@@ -77,27 +96,80 @@ def check_untrusted_schema(schema: Any) -> None:
         Draft202012Validator.check_schema(schema)
     except SchemaError as exc:
         raise ValueError(f"must be a valid JSON Schema: {exc.message}") from exc
-    uses_pattern_properties = False
-    uses_unevaluated_properties = False
-    for subschema in _subschemas(schema):
-        for keyword in ("$ref", "$dynamicRef"):
-            reference = subschema.get(keyword)
-            if reference is not None and not str(reference).startswith("#"):
-                raise ValueError(
-                    f"{keyword} may only point inside the schema (start with '#'), "
-                    f"not to {reference!r}"
-                )
-        if "pattern" in subschema:
-            _compile(subschema["pattern"])
-        for name in subschema.get("patternProperties", {}):
-            _compile(name)
-        uses_pattern_properties |= "patternProperties" in subschema
-        uses_unevaluated_properties |= "unevaluatedProperties" in subschema
-    if uses_pattern_properties and uses_unevaluated_properties:
+    if not isinstance(schema, Mapping):
+        return  # true or false: nothing to resolve or match
+    root = DRAFT202012.create_resource(schema)
+    base = root.id() or ""
+    registry = _NO_RETRIEVAL.with_resource(base, root).crawl()
+    _check_subschema(schema, registry.resolver(base))
+
+
+def _check_subschema(schema: Any, resolver: _Resolver) -> None:
+    """Check one schema object, then every schema nested in it."""
+    if not isinstance(schema, Mapping):
+        return
+    if "$id" in schema:
+        resolver = resolver.in_subresource(DRAFT202012.create_resource(schema))
+    for keyword in _REFERENCE_KEYWORDS:
+        if keyword in schema:
+            _require_target_inside(keyword, schema[keyword], resolver)
+    if "pattern" in schema:
+        _compile(schema["pattern"])
+    for name in schema.get("patternProperties", {}):
+        _compile(name)
+    if "unevaluatedProperties" in schema and _patterns_apply_here(
+        schema, resolver, set()
+    ):
         raise ValueError(
-            "unevaluatedProperties cannot be combined with patternProperties; "
+            "unevaluatedProperties cannot apply where patternProperties does; "
             "use additionalProperties instead"
         )
+    for child in _children(schema):
+        _check_subschema(child, resolver)
+
+
+def _require_target_inside(keyword: str, reference: Any, resolver: _Resolver) -> None:
+    """A reference must point inside the schema, at something that is there."""
+    if not str(reference).startswith("#"):
+        raise ValueError(
+            f"{keyword} may only point inside the schema (start with '#'), "
+            f"not to {reference!r}"
+        )
+    try:
+        resolver.lookup(reference)
+    except Unresolvable as exc:
+        raise ValueError(
+            f"{keyword} {reference!r} points to nothing inside the schema"
+        ) from exc
+
+
+def _patterns_apply_here(schema: Any, resolver: _Resolver, seen: set[int]) -> bool:
+    """Whether patternProperties is evaluated at this schema's own instance location.
+
+    jsonschema answers unevaluatedProperties by matching those patterns with ``re``
+    directly, outside the time budget, so the two may not meet. Elsewhere in the
+    schema they apply to different objects and are fine together.
+    """
+    if not isinstance(schema, Mapping) or id(schema) in seen:
+        return False
+    seen.add(id(schema))
+    if "$id" in schema:
+        resolver = resolver.in_subresource(DRAFT202012.create_resource(schema))
+    if "patternProperties" in schema:
+        return True
+    for keyword in _REFERENCE_KEYWORDS:
+        reference = schema.get(keyword)
+        if not isinstance(reference, str):
+            continue
+        try:
+            resolved = resolver.lookup(reference)
+        except Unresolvable:
+            continue  # reported by _require_target_inside
+        if _patterns_apply_here(resolved.contents, resolved.resolver, seen):
+            return True
+    return any(
+        _patterns_apply_here(child, resolver, seen) for child in _in_place(schema)
+    )
 
 
 def validate_with_untrusted_schema(instance: Any, schema: Any) -> None:
@@ -118,21 +190,31 @@ def validate_with_untrusted_schema(instance: Any, schema: Any) -> None:
         _deadline.reset(token)
 
 
-def _subschemas(schema: Any) -> Iterator[Mapping[str, Any]]:
-    """Yield the schema and every schema nested in it, never instance data."""
-    if not isinstance(schema, Mapping):
-        return
-    yield schema
-    for keyword in _SUBSCHEMA_KEYWORDS:
-        yield from _subschemas(schema.get(keyword))
-    for keyword in _SUBSCHEMA_LIST_KEYWORDS:
-        nested = schema.get(keyword)
-        for item in nested if isinstance(nested, list) else ():
-            yield from _subschemas(item)
+def _children(schema: Mapping[str, Any]) -> Iterator[Any]:
+    """Yield the schemas nested directly in ``schema``, never instance data."""
+    yield from _nested(schema, _SUBSCHEMA_KEYWORDS, _SUBSCHEMA_LIST_KEYWORDS)
     for keyword in _SUBSCHEMA_MAP_KEYWORDS:
         nested = schema.get(keyword)
-        for item in nested.values() if isinstance(nested, Mapping) else ():
-            yield from _subschemas(item)
+        yield from nested.values() if isinstance(nested, Mapping) else ()
+
+
+def _in_place(schema: Mapping[str, Any]) -> Iterator[Any]:
+    """Yield the subschemas evaluated at the same instance location."""
+    yield from _nested(schema, _IN_PLACE_KEYWORDS, _IN_PLACE_LIST_KEYWORDS)
+    for keyword in _IN_PLACE_MAP_KEYWORDS:
+        nested = schema.get(keyword)
+        yield from nested.values() if isinstance(nested, Mapping) else ()
+
+
+def _nested(
+    schema: Mapping[str, Any], single: tuple[str, ...], listed: tuple[str, ...]
+) -> Iterator[Any]:
+    for keyword in single:
+        if keyword in schema:
+            yield schema[keyword]
+    for keyword in listed:
+        nested = schema.get(keyword)
+        yield from nested if isinstance(nested, list) else ()
 
 
 def _compile(pattern: Any) -> None:
@@ -178,8 +260,8 @@ def _pattern_properties(
 def _additional_properties(
     validator: Any, additional: Any, instance: Any, schema: Mapping[str, Any]
 ) -> Iterator[ValidationError]:
-    if not validator.is_type(instance, "object"):
-        return
+    if not validator.is_type(instance, "object") or additional is True:
+        return  # nothing to check, so no pattern needs to run
     declared = schema.get("properties", {})
     patterns = tuple(schema.get("patternProperties", {}))
     extras = sorted(
