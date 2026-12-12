@@ -147,7 +147,11 @@ class SlackEventIngest:
         )
         return Ingested("handled", event_type)
 
-    def _drop_reason(self, installation: SlackInstallation) -> str | None:
+    def _drop_reason(
+        self, installation: SlackInstallation, body: dict[str, Any]
+    ) -> str | None:
+        if _from_another_workspace(installation, body):
+            return "external_user"
         if self._platform_paused():
             return "platform_paused"
         if installation.status != "active":
@@ -173,7 +177,7 @@ class SlackEventIngest:
         fields = _event_fields(event_type, body)
         if fields is None or user is None:
             return Ingested("malformed", event_type)
-        reason = self._drop_reason(installation)
+        reason = self._drop_reason(installation, body)
         row = InboxEvent(
             event_id=event_id,
             team_id=installation.team_id,
@@ -227,3 +231,21 @@ def _event_fields(event_type: str, body: dict[str, Any]) -> dict[str, Any] | Non
     if not channel or not ts or not isinstance(reaction, str):
         return None
     return {"channel_id": channel, "message_ts": ts, "reaction": reaction}
+
+
+def _from_another_workspace(
+    installation: SlackInstallation, body: dict[str, Any]
+) -> bool:
+    """Whether a Slack Connect user from another company sent the event.
+
+    In a channel shared with another organization, Slack marks the sender's
+    workspace as ``user_team`` and the message's as ``source_team``; either naming
+    another workspace is enough to drop the event. Weaves answers only the
+    workspace that installed it: its access rules and allowlists describe that
+    workspace's people, and an outside user must not reach its connected tools.
+    """
+    teams = (body.get("user_team"), body.get("source_team"))
+    return any(
+        isinstance(team, str) and team and team != installation.team_id
+        for team in teams
+    )
