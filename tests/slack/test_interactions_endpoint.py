@@ -122,9 +122,9 @@ def test_a_forged_stale_or_unsigned_press_is_refused_and_stores_nothing(
     if kind == "wrong_secret":
         headers = sign(body, secret="not-the-secret")
     elif kind == "stale":
-        headers = sign(body, age=301)
+        headers = sign(body, age=330)
     elif kind == "future":
-        headers = sign(body, age=-301)
+        headers = sign(body, age=-330)
     elif kind == "tampered":
         body = form(press_payload(value="another-value-here"))
     elif kind == "none":

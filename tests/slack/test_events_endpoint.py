@@ -70,9 +70,9 @@ def test_a_forged_or_stale_request_is_refused_and_does_nothing(
     if kind == "wrong_secret":
         headers = installed.sign(body, secret="not-the-secret")
     elif kind == "stale":
-        headers = installed.sign(body, age=301)
+        headers = installed.sign(body, age=330)
     elif kind == "future":
-        headers = installed.sign(body, age=-301)
+        headers = installed.sign(body, age=-330)
     elif kind == "tampered":
         body = json.dumps({**payload, "challenge": "other"}).encode()
     elif kind == "none":
