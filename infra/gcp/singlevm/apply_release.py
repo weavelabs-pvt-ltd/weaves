@@ -74,6 +74,7 @@ def activate(root: Path, component: str, gateway_changed: bool = False) -> None:
 # Files installed on the VM from a backend release bundle after it is healthy.
 TOOL_FILES = (
     "apply_release.py",
+    "deploy_frontend.py",
     "release_runtime.py",
     "release_ledger.py",
     "rollback_release.py",

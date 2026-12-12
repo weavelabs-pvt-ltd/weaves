@@ -12,6 +12,7 @@ from uuid import uuid4
 
 BUNDLE_FILES = (
     "apply_release.py",
+    "deploy_frontend.py",
     "release_runtime.py",
     "release_ledger.py",
     "rollback_release.py",
