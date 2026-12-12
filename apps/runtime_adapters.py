@@ -33,6 +33,7 @@ from infrastructure.integrations.plugin_gateway import PluginGateway
 from infrastructure.persistence.deterministic_model import (
     DeterministicMockModel,
 )
+from infrastructure.secrets.keyring import keyring_from_environment
 from infrastructure.secrets.store import (
     CompositeSecretResolver,
     EncryptedPostgresSecretStore,
@@ -46,12 +47,12 @@ from shared.github_config import github_api_base_url_from_environment
 
 def build_secret_store(store: ProductPostgresStore | None) -> SecretStore:
     """Select encrypted database or process-memory secret storage."""
-    encryption_key = os.environ.get("WEAVES_SECRET_ENCRYPTION_KEY", "").strip()
     if store is None:
         return InMemorySecretStore()
-    if not encryption_key:
+    keyring = keyring_from_environment()
+    if keyring is None:
         return UnavailableSecretStore()
-    durable = EncryptedPostgresSecretStore(store, encryption_key)
+    durable = EncryptedPostgresSecretStore(store, keyring)
     sink = tombstones_from_env()
     if isinstance(sink, NullTombstones):
         return durable

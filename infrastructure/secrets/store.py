@@ -6,13 +6,13 @@ storage, and resolved only by a model adapter at call time.
 
 from __future__ import annotations
 
-import hashlib
 from threading import RLock
 from typing import Any
 from uuid import uuid4
 
 from application.ports.secrets import SecretStore
 from infrastructure.database.row_security import APP_ROLE_GRANTS
+from infrastructure.secrets.keyring import SecretKeyring
 from shared.errors import SecretStoreUnavailable as SecretStoreUnavailable
 from shared.request_context import effective_org_id, effective_workspace_id
 
@@ -142,22 +142,17 @@ WHERE s.secret_ref = owner.ref AND s.org_id IS NULL
 
 
 class EncryptedPostgresSecretStore:
-    """Persist Fernet-encrypted, tenant-owned secrets using an external key."""
+    """Persist Fernet-encrypted, tenant-owned secrets using an external keyring.
 
-    def __init__(self, pool: Any, encryption_key: str) -> None:
-        try:
-            from cryptography.fernet import Fernet
-        except ImportError as exc:
-            raise SecretStoreUnavailable(
-                "Install backend requirements to enable encrypted PostgreSQL secrets"
-            ) from exc
-        try:
-            self._cipher = Fernet(encryption_key.encode("ascii"))
-        except (ValueError, UnicodeEncodeError) as exc:
-            raise SecretStoreUnavailable(
-                "WEAVES_SECRET_ENCRYPTION_KEY must be a valid Fernet key"
-            ) from exc
-        self._key_id = hashlib.sha256(encryption_key.encode("ascii")).hexdigest()[:12]
+    ``keys`` is the current key, or a keyring that also reads retired keys
+    (``infrastructure.secrets.keyring``).
+    """
+
+    def __init__(self, pool: Any, keys: str | SecretKeyring) -> None:
+        self._keyring = (
+            keys if isinstance(keys, SecretKeyring) else SecretKeyring.of(keys)
+        )
+        self._key_id = self._keyring.current_key_id
         # A ProductPostgresStore scopes every runtime query to the caller's tenant;
         # schema setup uses its raw pool, which keeps the owning connection.
         self._pool = pool
@@ -202,7 +197,7 @@ class EncryptedPostgresSecretStore:
     ) -> str:
         secret_ref = f"secret:{uuid4()}"
         org_id, workspace_id = _tenant_scope()
-        ciphertext = self._cipher.encrypt(secret.encode("utf-8"))
+        ciphertext = self._keyring.encrypt(secret.encode("utf-8"))
         with self._pool.connection() as connection:
             connection.execute(
                 """INSERT INTO product_secrets
@@ -233,14 +228,14 @@ class EncryptedPostgresSecretStore:
         if row is None:
             raise KeyError("secret reference was not found")
         try:
-            return str(self._cipher.decrypt(bytes(row[0])).decode("utf-8"))
+            return str(self._keyring.decrypt(bytes(row[0])).decode("utf-8"))
         except (InvalidToken, UnicodeDecodeError) as exc:
             raise SecretStoreUnavailable(
                 "stored provider credential is unreadable"
             ) from exc
 
     def replace(self, secret_ref: str, secret: str) -> None:
-        ciphertext = self._cipher.encrypt(secret.encode("utf-8"))
+        ciphertext = self._keyring.encrypt(secret.encode("utf-8"))
         with self._pool.connection() as connection:
             result = connection.execute(
                 """UPDATE product_secrets
