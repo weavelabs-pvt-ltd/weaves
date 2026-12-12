@@ -194,3 +194,34 @@ def test_a_lifecycle_event_for_an_unknown_team_changes_nothing(
     event = lifecycle_event("app_uninstalled", team="T0STRANGER")
     assert installed.deliver(event).status_code == 200
     assert installed.status()["installations"][0]["status"] == "active"
+
+
+def _shared_channel_mention(**sender: str) -> dict:
+    payload = mention(event_id="Ev0SHARED1")
+    payload["event"].update(sender)
+    return payload
+
+
+@pytest.mark.parametrize("field", ["user_team", "source_team"])
+def test_a_user_from_another_company_is_not_answered(
+    installed: World, field: str
+) -> None:
+    """Slack Connect: an outside user in a shared channel must not reach the tools."""
+    assert (
+        installed.deliver(_shared_channel_mention(**{field: "T0OTHERCO"})).status_code
+        == 200
+    )
+
+    (row,) = _inbox(installed)
+    assert (row.state, row.drop_reason, row.text) == ("dropped", "external_user", None)
+    assert installed.api.calls == []
+
+
+def test_the_installing_workspaces_own_users_in_a_shared_channel_are_answered(
+    installed: World,
+) -> None:
+    installed.deliver(
+        _shared_channel_mention(user_team="T0ACME001", source_team="T0ACME001")
+    )
+
+    assert [r.state for r in _inbox(installed)] == ["pending"]
