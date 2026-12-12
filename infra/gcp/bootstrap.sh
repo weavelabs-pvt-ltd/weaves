@@ -1,6 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Legacy managed profile (Cloud Run + Cloud SQL). Known weaknesses if rerun: the SQL
+# instance gets a public IP, database passwords pass through command-line arguments,
+# and services allow unauthenticated invocation. Production runs on the single VM
+# (infra/gcp/singlevm); this refuses to run unless the legacy profile is chosen on purpose.
+if [[ "${WEAVES_LEGACY_MANAGED_PROFILE:-}" != "yes" ]]; then
+  printf 'Legacy managed profile. Set WEAVES_LEGACY_MANAGED_PROFILE=yes to run it; see infra/gcp/README.md.\n' >&2
+  exit 1
+fi
+
 PROJECT_ID="${PROJECT_ID:-weaves-platform-prod-2026}"
 REGION="${REGION:-asia-south1}"
 AR_REPOSITORY="${AR_REPOSITORY:-weaves}"

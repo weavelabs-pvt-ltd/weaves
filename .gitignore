@@ -12,3 +12,5 @@ __pycache__/
 .cache/
 preview.py
 gha-creds-*.json
+# Local-only Docker Compose overrides (may hold machine-specific values).
+compose.override.yaml

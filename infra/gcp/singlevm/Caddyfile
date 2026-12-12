@@ -4,6 +4,10 @@
 			disable_tlsalpn_challenge
 		}
 	}
+	# Every public host is HTTPS-only (Caddy redirects port 80), so browsers may
+	# refuse plain HTTP for a year. Subdomains are left out: not every
+	# weave-studio.in name is served from this gateway.
+	header Strict-Transport-Security "max-age=31536000"
 }
 
 # Every route to the API replaces X-Forwarded-For with the real peer address, so
@@ -13,6 +17,10 @@
 (api_upstream) {
 	@internal path /api/v0/internal/*
 	respond @internal 404
+	# The interactive API reference stays a local-development aid: the public
+	# hosts do not publish the full route map.
+	@reference path /docs /docs/* /redoc /openapi.json
+	respond @reference 404
 	reverse_proxy product-api:8000 {
 		header_up X-Forwarded-For {remote_host}
 	}
