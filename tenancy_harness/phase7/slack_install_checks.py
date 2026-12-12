@@ -18,6 +18,7 @@ from tenancy_harness.phase7.slack_support import (
     BOT_SCOPES,
     TEAM,
     TOKEN_MARK,
+    confirm,
     fake,
     fake_calls,
     install,
@@ -74,12 +75,13 @@ def first_install(a):
     refused = request("GET", "/oauth/slack/install")
     started, query = start_install(a)
     scopes = set(query.get("scope", "").split(","))
-    done = request(
+    held = request(
         "GET",
         "/oauth/slack/install/callback",
         {},
         params={"code": "fixture-code", "state": query["state"]},
     )
+    done = confirm(a, held)
     replay = request(
         "GET",
         "/oauth/slack/install/callback",
@@ -91,8 +93,9 @@ def first_install(a):
         "start_returns_the_bot_scopes_only": started.status_code == 200
         and scopes == BOT_SCOPES
         and "user_scope" not in query,
-        "install_completes_and_redirects_ok": done.status_code == 303
-        and "slack_install=ok" in done.headers["location"],
+        "install_is_held_until_its_admin_confirms": held.status_code == 303
+        and "slack_install=confirm" in held.headers["location"],
+        "install_completes_once_confirmed": done == {"slack_install": "ok"},
         "state_is_single_use": "invalid_state" in replay.headers.get("location", "")
         and len(fake_calls("oauth.v2.access")) == 1,
     }

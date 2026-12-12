@@ -7,13 +7,20 @@ from pydantic import AwareDatetime, Field, JsonValue, field_validator
 from contracts.v1.base import FrozenProductContract, OpaqueId
 from contracts.v1.json_data import reject_credential_fields
 
+OAuthProvider = Literal["github", "slack", "slack_bot", "jira", "mcp"]
+# Where an OAuth transaction stands. ``install_confirmation`` holds a Slack bot
+# install that the admin who started it must confirm from their signed-in session.
+OAuthStep = Literal[
+    "authorize", "github_install", "resource_selection", "install_confirmation"
+]
+
 
 class OAuthAuthorizationState(FrozenProductContract):
     """Server-side, one-time state for an OAuth authorization redirect."""
 
     oauth_state_id: OpaqueId
-    provider: Literal["github", "slack", "slack_bot", "jira", "mcp"]
-    step: Literal["authorize", "github_install", "resource_selection"] = "authorize"
+    provider: OAuthProvider
+    step: OAuthStep = "authorize"
     principal_id: OpaqueId
     org_id: OpaqueId
     workspace_id: OpaqueId

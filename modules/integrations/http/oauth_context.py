@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass
-from typing import Any, Literal, Protocol
+from typing import Any, Protocol
 
 import httpx
 from fastapi import HTTPException
@@ -14,6 +14,7 @@ from fastapi.responses import RedirectResponse
 from application.ports.secrets import SecretStore
 from clients.integrations.oauth import token_expires_at
 from contracts.v1 import OAuthAuthorizationState
+from contracts.v1.oauth import OAuthProvider, OAuthStep
 from modules.integrations.connection_service import IntegrationConnectionService
 from modules.integrations.oauth_state_service import OAuthStateService
 from shared.request_context import system_scoped
@@ -86,12 +87,10 @@ class OAuthContextBase:
 
     def state_record(
         self,
-        provider: Literal["github", "slack", "slack_bot", "jira", "mcp"],
+        provider: OAuthProvider,
         configuration: dict[str, Any],
         *,
-        step: Literal[
-            "authorize", "github_install", "resource_selection"
-        ] = "authorize",
+        step: OAuthStep = "authorize",
         secret_ref: str | None = None,
     ) -> OAuthAuthorizationState:
         """Handle the state record step of the OAuth flow."""
@@ -103,10 +102,8 @@ class OAuthContextBase:
     def take_state(
         self,
         value: str,
-        provider: Literal["github", "slack", "slack_bot", "jira", "mcp"],
-        step: Literal[
-            "authorize", "github_install", "resource_selection"
-        ] = "authorize",
+        provider: OAuthProvider,
+        step: OAuthStep = "authorize",
     ) -> OAuthAuthorizationState:
         """Handle the take state step of the OAuth flow."""
         try:
@@ -120,7 +117,7 @@ class OAuthContextBase:
     def discard_state(
         self,
         value: str,
-        provider: Literal["github", "slack", "slack_bot", "jira", "mcp"],
+        provider: OAuthProvider,
     ) -> None:
         """Handle the discard state step of the OAuth flow."""
         try:

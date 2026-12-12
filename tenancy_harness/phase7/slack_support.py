@@ -85,7 +85,7 @@ def start_install(t):
 
 
 def install(t, code=CODE):
-    """Run start then callback; returns the callback's redirect query."""
+    """Run start, callback and the app's confirmation; returns the outcome query."""
     _, query = start_install(t)
     done = request(
         "GET",
@@ -93,8 +93,22 @@ def install(t, code=CODE):
         {},
         params={"code": code, "state": query["state"]},
     )
-    location = urlsplit(done.headers.get("location", ""))
-    return {k: v[0] for k, v in parse_qs(location.query).items()}
+    return confirm(t, done)
+
+
+def confirm(t, callback):
+    """Do what the app does with a held install: confirm it as ``t``'s admin."""
+    location = urlsplit(callback.headers.get("location", ""))
+    outcome = {k: v[0] for k, v in parse_qs(location.query).items()}
+    if outcome.get("slack_install") != "confirm":
+        return outcome
+    confirmed = request(
+        "POST",
+        "/oauth/slack/install/confirm",
+        t["admin"]["headers"],
+        {"setup_id": outcome["slack_setup"]},
+    )
+    return confirmed.json() if confirmed.status_code == 200 else {}
 
 
 def status(t):

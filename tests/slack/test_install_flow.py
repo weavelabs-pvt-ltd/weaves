@@ -111,8 +111,10 @@ def test_the_install_is_audited_without_secrets(world: World) -> None:
 
 def test_state_is_single_use(world: World) -> None:
     state = _state(world)
-    first = world.client.get(
-        CALLBACK, params={"code": "c1", "state": state}, follow_redirects=False
+    first = world.confirm(
+        world.client.get(
+            CALLBACK, params={"code": "c1", "state": state}, follow_redirects=False
+        )
     )
     assert _redirect(first) == {"slack_install": "ok"}
     replay = world.client.get(

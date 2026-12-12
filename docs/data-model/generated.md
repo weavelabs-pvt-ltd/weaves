@@ -525,7 +525,7 @@ Contract `contracts.v1.oauth.OAuthAuthorizationState`; `record_id` = `oauth_stat
 | `schema_version` | literal(1) | - | default 1 |
 | `oauth_state_id` | str | min_length=1, max_length=128 | required |
 | `provider` | literal('github', 'slack', 'slack_bot', 'jira', 'mcp') | - | required |
-| `step` | literal('authorize', 'github_install', 'resource_selection') | - | default 'authorize' |
+| `step` | literal('authorize', 'github_install', 'resource_selection', 'install_confirmation') | - | default 'authorize' |
 | `principal_id` | str | min_length=1, max_length=128 | required |
 | `org_id` | str | min_length=1, max_length=128 | required |
 | `workspace_id` | str | min_length=1, max_length=128 | required |

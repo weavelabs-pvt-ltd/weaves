@@ -1,9 +1,10 @@
 """Install, status and disconnect routes for the Weaves Slack bot.
 
-The start, status and disconnect routes need a signed-in organization admin. The
-callback is the only unauthenticated one: it is reached from Slack and trusts
-nothing but a single-use state row bound to the organization and principal that
-started the install.
+The start, confirm, status and disconnect routes need a signed-in organization
+admin. The callback is the only unauthenticated one: it is reached from Slack and
+trusts nothing but a single-use state row bound to the organization and principal
+that started the install. It only holds the install; the app then confirms it from
+the installer's own session.
 """
 
 from __future__ import annotations
@@ -12,8 +13,9 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import RedirectResponse
+from pydantic import BaseModel, ConfigDict, Field
 
-from modules.slack.installation_callback import complete_install
+from modules.slack.installation_callback import complete_install, confirm_install
 from modules.slack.installation_service import (
     InstallationNotFound,
     SlackInstallationService,
@@ -22,11 +24,20 @@ from modules.slack.installation_service import SlackUnavailable as _Unavailable
 
 START_PATH = "/api/v0/oauth/slack/install"
 CALLBACK_PATH = "/api/v0/oauth/slack/install/callback"
+CONFIRM_PATH = "/api/v0/oauth/slack/install/confirm"
 STATUS_PATH = "/api/v0/organization/slack"
 
 
+class InstallConfirmation(BaseModel):
+    """The one-time id the callback handed back to the installer's browser."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    setup_id: str = Field(min_length=1, max_length=256)
+
+
 def register_install_routes(app: FastAPI, service: SlackInstallationService) -> None:
-    """Register the four install routes."""
+    """Register the five install routes."""
 
     def start() -> dict[str, str]:
         try:
@@ -41,6 +52,9 @@ def register_install_routes(app: FastAPI, service: SlackInstallationService) -> 
     ) -> RedirectResponse:
         return RedirectResponse(complete_install(service, code, state, error), 303)
 
+    def confirm(request: InstallConfirmation) -> dict[str, str]:
+        return confirm_install(service, request.setup_id)
+
     def status() -> dict[str, Any]:
         return service.status()
 
@@ -54,5 +68,6 @@ def register_install_routes(app: FastAPI, service: SlackInstallationService) -> 
 
     app.get(START_PATH)(start)
     app.get(CALLBACK_PATH, include_in_schema=False)(callback)
+    app.post(CONFIRM_PATH)(confirm)
     app.get(STATUS_PATH)(status)
     app.delete(f"{STATUS_PATH}/{{installation_id}}")(disconnect)
