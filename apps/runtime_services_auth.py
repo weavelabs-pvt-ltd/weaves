@@ -81,6 +81,7 @@ def _configure_credential_service(
 ) -> None:
     """Compose credential lifecycle and authorization with repository ports."""
     services.credential_service = CredentialService(
+        administration_guard=services.organization_administration_service.guard,
         api_credentials=dependencies.api_credentials,
         audit_events=dependencies.audit_events,
         organizations=dependencies.organizations,

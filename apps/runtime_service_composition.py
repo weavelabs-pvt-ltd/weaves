@@ -41,10 +41,10 @@ def configure_capability_services(
     """Build capability services from explicit infrastructure and lifecycle ports."""
     services = CapabilityServiceSet()
     _configure_identity_bootstrap_service(dependencies, services)
+    configure_organization_administration(dependencies, services)
     _configure_credential_service(dependencies, services)
     _configure_authentication_service(dependencies, services)
     _configure_account_sign_in_service(dependencies, services)
-    configure_organization_administration(dependencies, services)
     configure_slack_access_service(dependencies, services)
     _configure_user_administration_service(dependencies, services)
     _configure_workspace_access_service(dependencies, services)

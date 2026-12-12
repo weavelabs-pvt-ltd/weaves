@@ -26,6 +26,8 @@ from contracts.v1 import (
     Workspace,
     WorkspaceStatus,
 )
+from modules.auth.administration_transaction import serialized_administration
+from modules.auth.organization_guard import OrganizationGuard
 from modules.auth.permission_delegation import require_grantable
 from modules.recovery.tombstones import (
     CREDENTIAL_REVOKED,
@@ -57,6 +59,7 @@ class CredentialRuntimeHost(ABC):
     """Dependencies needed to authorize principals and issue credentials."""
 
     _bootstrapped: Callable[[], bool]
+    administration_guard: OrganizationGuard
     api_credentials: Repository[ApiCredential]
     audit_events: Repository[AuditEvent]
     organizations: Repository[Organization]
@@ -79,6 +82,7 @@ class CredentialRuntimeHost(ABC):
 class CredentialRuntimeMixin(CredentialRuntimeHost):
     """Implement role checks and lifecycle for service/API credentials."""
 
+    @serialized_administration
     def create_service_account(
         self,
         *,

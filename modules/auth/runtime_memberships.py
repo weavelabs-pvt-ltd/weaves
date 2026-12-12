@@ -72,6 +72,7 @@ class MembershipRuntimeHost(ABC):
 class MembershipRuntimeMixin(MembershipRuntimeHost):
     """Implement workspace lifecycle and role-based access bindings."""
 
+    @serialized_administration
     def create_role(
         self,
         *,
