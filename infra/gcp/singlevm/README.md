@@ -134,6 +134,22 @@ This command defaults to the personal Google account above; CI passes its
 federated service-account identity explicitly. Never run the historical managed
 Cloud Run/SQL deployment helpers for this environment.
 
+## Frontend deployer
+
+The two repositories deploy as different service accounts. `weaves` uses
+`weaves-github-deploy` (administrator OS Login: backend releases replace server
+configuration). `weaves-app` uses `weaves-frontend-deploy`, which only the
+`weaves-app` repository can impersonate and which has plain OS Login (no sudo) on the
+VM plus Artifact Registry write. A sudoers rule lets that account run exactly
+`/usr/bin/python3 /opt/weaves/singlevm/deploy_frontend.py`, which accepts an image
+digest and a commit and always releases the frontend through the same locked
+release handler. The backend release installs `deploy_frontend.py`; the sudoers rule
+is installed once by an administrator:
+
+```sh
+sudo bash install_frontend_deployer.sh sa_<unique id of weaves-frontend-deploy>
+```
+
 ## Backup and restore
 
 `/opt/weaves/singlevm-backup.sh` writes gzip SQL dumps into the root-only
