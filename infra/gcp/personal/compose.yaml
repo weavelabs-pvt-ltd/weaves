@@ -2,6 +2,8 @@ name: weaves-personal
 x-runtime: &runtime
   DATABASE_URL: postgresql://weaves:${POSTGRES_PASSWORD:?required}@postgres:5432/weaves
   WEAVES_SECRET_ENCRYPTION_KEY: ${WEAVES_SECRET_ENCRYPTION_KEY:?required}
+  # Old keys that still decrypt during a rotation (apps/cli/rotate_secret_key.py).
+  WEAVES_SECRET_ENCRYPTION_KEYS_RETIRED: ${WEAVES_SECRET_ENCRYPTION_KEYS_RETIRED:-}
   WEAVES_DB_POOL_MAX_SIZE: "4"
   WEAVES_SEED_LOCAL_DEFAULTS: "false"
   WEAVES_HTTP_MAX_CONNECTIONS: "20"

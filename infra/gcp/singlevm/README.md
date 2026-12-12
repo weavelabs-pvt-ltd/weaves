@@ -52,6 +52,22 @@ their previous log files until they are recreated; nothing restarts them for thi
 
 Migration 21 creates the non-owner `weaves_app` role and tenant policies. They stay dormant until `WEAVES_DB_APP_ROLE=weaves_app` is added to `/opt/weaves/singlevm/runtime.env` and the API/worker are restarted; every transaction then runs as that role with the tenant bound transaction-locally. To roll back, remove the variable and restart (the owner connection bypasses the policies; the migration is additive).
 
+## Rotating the secret-encryption key (operator)
+
+Stored provider tokens are encrypted with `WEAVES_SECRET_ENCRYPTION_KEY`. To replace it
+without losing them, set the new key there and put the old one in
+`WEAVES_SECRET_ENCRYPTION_KEYS_RETIRED` (comma-separated) in `runtime.env`, restart the
+API and worker, then run inside the API container:
+
+```sh
+python -m apps.cli.rotate_secret_key          # how many secrets each key id holds
+python -m apps.cli.rotate_secret_key --apply  # move every secret onto the new key
+```
+
+When the report shows nothing left under the old key id, remove it from
+`WEAVES_SECRET_ENCRYPTION_KEYS_RETIRED` and restart again. The command prints key
+fingerprints and counts only.
+
 ## Automatic deployment
 
 Every push to `main` in `weavelabs-pvt-ltd/weaves` or
