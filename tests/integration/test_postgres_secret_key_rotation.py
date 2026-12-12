@@ -43,9 +43,9 @@ def test_a_retired_key_still_reads_and_rotation_moves_every_secret(
         with psycopg.connect(isolated_postgres_url) as connection:
             assert secrets_by_key(connection) == {key_id(old): 3, key_id(new): 1}
             keyring = SecretKeyring.of(new, [old])
-            assert reencrypt_batch(connection, keyring, limit=2) == 2
-            assert reencrypt_batch(connection, keyring, limit=2) == 1
-            assert reencrypt_batch(connection, keyring, limit=2) == 0
+            first = reencrypt_batch(connection, keyring, limit=2)
+            second = reencrypt_batch(connection, keyring, limit=2, after=first.last_ref)
+            assert (first.moved, second.moved, second.scanned) == (2, 1, 1)
             connection.commit()
             assert secrets_by_key(connection) == {key_id(new): 4}
 
@@ -60,21 +60,56 @@ def test_a_retired_key_still_reads_and_rotation_moves_every_secret(
         store.close()
 
 
-def test_without_the_old_key_a_secret_is_unreadable_not_silently_lost(
+def test_an_unreadable_secret_is_reported_and_the_rest_still_rotate(
+    isolated_postgres_url, tenant
+):
+    lost, old, new = (Fernet.generate_key().decode() for _ in range(3))
+    store = ProductPostgresStore(isolated_postgres_url)
+    try:
+        orphan = EncryptedPostgresSecretStore(store.pool, lost).put("orphaned")
+        kept = [
+            EncryptedPostgresSecretStore(store.pool, old).put(f"t{n}") for n in range(3)
+        ]
+        keyring = SecretKeyring.of(new, [old])
+
+        with pytest.raises(SecretStoreUnavailable):
+            EncryptedPostgresSecretStore(store.pool, keyring).get(orphan)
+        with psycopg.connect(isolated_postgres_url) as connection:
+            batch = reencrypt_batch(connection, keyring, limit=10)
+            connection.commit()
+
+        assert (batch.moved, batch.unreadable) == (3, (orphan,))
+        after = EncryptedPostgresSecretStore(store.pool, new)
+        assert [after.get(ref) for ref in kept] == ["t0", "t1", "t2"]
+    finally:
+        store.close()
+
+
+def test_a_secret_saved_after_it_was_read_is_not_overwritten(
     isolated_postgres_url, tenant
 ):
     old, new = Fernet.generate_key().decode(), Fernet.generate_key().decode()
     store = ProductPostgresStore(isolated_postgres_url)
     try:
-        ref = EncryptedPostgresSecretStore(store.pool, old).put("token")
+        secrets = EncryptedPostgresSecretStore(store.pool, old)
+        ref = secrets.put("first")
+        keyring = SecretKeyring.of(new, [old])
 
-        with pytest.raises(SecretStoreUnavailable):
-            EncryptedPostgresSecretStore(store.pool, new).get(ref)
-        with (
-            psycopg.connect(isolated_postgres_url) as connection,
-            pytest.raises(SecretStoreUnavailable),
-        ):
-            reencrypt_batch(connection, SecretKeyring.of(new), limit=10)
+        class SaveDuringRotation:
+            """Re-encrypts like the keyring, after someone saves a new value."""
+
+            current_key_id = keyring.current_key_id
+
+            def reencrypt(self, ciphertext: bytes) -> bytes:
+                secrets.replace(ref, "second")
+                return keyring.reencrypt(ciphertext)
+
+        # Autocommit: the row lock ends with the read, as the review describes.
+        with psycopg.connect(isolated_postgres_url, autocommit=True) as connection:
+            batch = reencrypt_batch(connection, SaveDuringRotation(), limit=10)
+
+        assert batch.moved == 0
+        assert EncryptedPostgresSecretStore(store.pool, keyring).get(ref) == "second"
     finally:
         store.close()
 

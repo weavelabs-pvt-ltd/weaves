@@ -43,11 +43,18 @@ def main() -> None:
     if keyring is None:
         parser.error("WEAVES_SECRET_ENCRYPTION_KEY is not set")
     moved = 0
+    unreadable: list[str] = []
     with psycopg.connect(database_url) as connection:
         if args.apply:
-            while batch := reencrypt_batch(connection, keyring, args.batch_size):
-                moved += batch
+            after = ""
+            while True:
+                batch = reencrypt_batch(connection, keyring, args.batch_size, after)
                 connection.commit()
+                moved += batch.moved
+                unreadable.extend(batch.unreadable)
+                after = batch.last_ref
+                if batch.scanned < args.batch_size:
+                    break
         else:
             connection.execute("SET TRANSACTION READ ONLY")
         report = {
@@ -55,6 +62,8 @@ def main() -> None:
             "retired_key_ids": list(keyring.retired_key_ids),
             "secrets_by_key_id": secrets_by_key(connection),
             "reencrypted": moved,
+            # Opaque references only: these need a key that is not configured.
+            "unreadable_secret_refs": unreadable,
         }
     print(json.dumps(report, indent=2, sort_keys=True))
 

@@ -53,16 +53,27 @@ class SecretKeyring:
 
     def decrypt(self, ciphertext: bytes) -> bytes:
         """Decrypt under the current key or a retired one."""
-        return self.cipher.decrypt(ciphertext)
+        try:
+            return self.cipher.decrypt(ciphertext)
+        except InvalidToken as exc:
+            raise SecretStoreUnavailable(_UNKNOWN_KEY) from exc
 
     def reencrypt(self, ciphertext: bytes) -> bytes:
         """Return the same secret encrypted under the current key."""
         try:
             return self.cipher.rotate(ciphertext)
         except InvalidToken as exc:
-            raise SecretStoreUnavailable(
-                "a stored secret is under a key that is neither current nor retired"
-            ) from exc
+            raise SecretStoreUnavailable(_UNKNOWN_KEY) from exc
+
+
+@dataclass(frozen=True)
+class RotationBatch:
+    """One pass of rotation: what was read, moved, and could not be read."""
+
+    scanned: int
+    moved: int
+    unreadable: tuple[str, ...]
+    last_ref: str
 
 
 def keyring_from_environment() -> SecretKeyring | None:
@@ -78,25 +89,40 @@ def keyring_from_environment() -> SecretKeyring | None:
     return SecretKeyring.of(current, retired)
 
 
-def reencrypt_batch(connection: Any, keyring: SecretKeyring, limit: int) -> int:
-    """Move up to ``limit`` secrets onto the current key; return how many moved.
+def reencrypt_batch(
+    connection: Any, keyring: SecretKeyring, limit: int, after: str = ""
+) -> RotationBatch:
+    """Move the next ``limit`` secrets after ``after`` onto the current key.
 
     Runs on the database owner's connection: rotation covers every organization.
+    A secret no configured key can read is skipped and reported, so one bad row
+    never holds the rest on the old key. Each update applies only if the row
+    still holds the ciphertext that was read: a secret saved meanwhile is kept.
     """
     if not _has_secret_table(connection):
-        return 0
+        return RotationBatch(0, 0, (), after)
     rows = connection.execute(
         "SELECT secret_ref, ciphertext FROM product_secrets "
-        "WHERE key_id IS DISTINCT FROM %s ORDER BY secret_ref LIMIT %s FOR UPDATE",
-        (keyring.current_key_id, limit),
+        "WHERE key_id IS DISTINCT FROM %s AND secret_ref > %s "
+        "ORDER BY secret_ref LIMIT %s FOR UPDATE",
+        (keyring.current_key_id, after, limit),
     ).fetchall()
+    moved = 0
+    unreadable: list[str] = []
     for secret_ref, ciphertext in rows:
-        connection.execute(
+        try:
+            fresh = keyring.reencrypt(bytes(ciphertext))
+        except SecretStoreUnavailable:
+            unreadable.append(str(secret_ref))
+            continue
+        result = connection.execute(
             "UPDATE product_secrets SET ciphertext = %s, key_id = %s, "
-            "updated_at = now() WHERE secret_ref = %s",
-            (keyring.reencrypt(bytes(ciphertext)), keyring.current_key_id, secret_ref),
+            "updated_at = now() WHERE secret_ref = %s AND ciphertext = %s",
+            (fresh, keyring.current_key_id, secret_ref, ciphertext),
         )
-    return len(rows)
+        moved += result.rowcount
+    last = str(rows[-1][0]) if rows else after
+    return RotationBatch(len(rows), moved, tuple(unreadable), last)
 
 
 def secrets_by_key(connection: Any) -> dict[str, int]:
@@ -107,6 +133,9 @@ def secrets_by_key(connection: Any) -> dict[str, int]:
         "SELECT coalesce(key_id, 'none'), count(*) FROM product_secrets GROUP BY 1"
     ).fetchall()
     return {str(row[0]): int(row[1]) for row in rows}
+
+
+_UNKNOWN_KEY = "a stored secret is under a key that is neither current nor retired"
 
 
 def _has_secret_table(connection: Any) -> bool:
