@@ -238,10 +238,14 @@ def _from_another_workspace(
 ) -> bool:
     """Whether a Slack Connect user from another company sent the event.
 
-    In a channel shared with another organization, Slack marks the sender's own
-    workspace as ``user_team`` (or ``source_team``). Weaves answers only the
+    In a channel shared with another organization, Slack marks the sender's
+    workspace as ``user_team`` and the message's as ``source_team``; either naming
+    another workspace is enough to drop the event. Weaves answers only the
     workspace that installed it: its access rules and allowlists describe that
     workspace's people, and an outside user must not reach its connected tools.
     """
-    sender_team = body.get("user_team") or body.get("source_team")
-    return isinstance(sender_team, str) and sender_team != installation.team_id
+    teams = (body.get("user_team"), body.get("source_team"))
+    return any(
+        isinstance(team, str) and team and team != installation.team_id
+        for team in teams
+    )

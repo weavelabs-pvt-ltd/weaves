@@ -202,15 +202,21 @@ def _shared_channel_mention(**sender: str) -> dict:
     return payload
 
 
-@pytest.mark.parametrize("field", ["user_team", "source_team"])
+@pytest.mark.parametrize(
+    "sender",
+    [
+        {"user_team": "T0OTHERCO"},
+        {"source_team": "T0OTHERCO"},
+        {"user_team": "T0ACME001", "source_team": "T0OTHERCO"},
+        {"user_team": "T0OTHERCO", "source_team": "T0ACME001"},
+    ],
+    ids=["user_team", "source_team", "source_elsewhere", "user_elsewhere"],
+)
 def test_a_user_from_another_company_is_not_answered(
-    installed: World, field: str
+    installed: World, sender: dict[str, str]
 ) -> None:
     """Slack Connect: an outside user in a shared channel must not reach the tools."""
-    assert (
-        installed.deliver(_shared_channel_mention(**{field: "T0OTHERCO"})).status_code
-        == 200
-    )
+    assert installed.deliver(_shared_channel_mention(**sender)).status_code == 200
 
     (row,) = _inbox(installed)
     assert (row.state, row.drop_reason, row.text) == ("dropped", "external_user", None)
