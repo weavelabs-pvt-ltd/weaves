@@ -20,6 +20,7 @@ from contracts.v1 import (
 )
 from modules.auth.administration_transaction import serialized_administration
 from modules.auth.organization_guard import OrganizationGuard
+from modules.auth.permission_delegation import require_grantable
 from modules.auth.role_presets import validate_role_preset_scope
 from shared.clock import new_id as _id
 from shared.clock import utc_now as _now
@@ -87,6 +88,13 @@ class MembershipRuntimeMixin(MembershipRuntimeHost):
             raise ValueError("role must grant at least one permission")
         if len(permissions) != len(set(permissions)):
             raise ValueError("role permissions must be unique")
+        require_grantable(
+            roles=self.roles,
+            role_bindings=self.role_bindings,
+            actor_principal_id=requested_by_principal_id,
+            permissions=permissions,
+            workspace_id=None,
+        )
         role = Role(
             id=_id(),
             org_id=effective_org_id(),
@@ -143,8 +151,9 @@ class MembershipRuntimeMixin(MembershipRuntimeHost):
         principal = self.principals.get_scoped(principal_id, org_id)
         if principal.status is not PrincipalStatus.ACTIVE:
             raise ValueError("role bindings require an active principal")
-        role = self.roles.get_scoped(role_id, org_id)
-        validate_role_preset_scope(role, workspace_id)
+        self._require_bindable_role(
+            requested_by_principal_id, role_id, org_id, workspace_id
+        )
 
         def find_existing_binding() -> RoleBinding | None:
             return next(
@@ -222,8 +231,7 @@ class MembershipRuntimeMixin(MembershipRuntimeHost):
             principal = self.principals.get_scoped(principal_id, org_id)
             if principal.status is not PrincipalStatus.ACTIVE:
                 raise ValueError("role bindings require an active principal")
-            role = self.roles.get_scoped(role_id, org_id)
-            validate_role_preset_scope(role, workspace_id)
+            self._require_bindable_role(actor, role_id, org_id, workspace_id)
             all_bindings = self.role_bindings.list_scoped(org_id)
             replacing = self._bindings_at_scope(
                 all_bindings, principal_id, workspace_id
@@ -331,6 +339,20 @@ class MembershipRuntimeMixin(MembershipRuntimeHost):
             )
             if not remains:
                 raise ValueError("cannot remove your last workspace role administrator")
+
+    def _require_bindable_role(
+        self, actor: str, role_id: str, org_id: str, workspace_id: str | None
+    ) -> None:
+        """Require the role to fit the scope and the actor to hold all it grants."""
+        role = self.roles.get_scoped(role_id, org_id)
+        validate_role_preset_scope(role, workspace_id)
+        require_grantable(
+            roles=self.roles,
+            role_bindings=self.role_bindings,
+            actor_principal_id=actor,
+            permissions=role.permissions,
+            workspace_id=workspace_id,
+        )
 
     def _authorize_role_binding_scope(
         self, actor: str, workspace_id: str | None

@@ -12,7 +12,6 @@ from fastapi import HTTPException
 from fastapi.responses import RedirectResponse
 
 from application.ports.secrets import SecretStore
-from clients.integrations.github_app_auth import GitHubAppTokenProvider
 from clients.integrations.oauth import token_expires_at
 from contracts.v1 import OAuthAuthorizationState
 from modules.integrations.connection_service import IntegrationConnectionService
@@ -27,7 +26,6 @@ class OAuthRouteDependencies:
     http_client: httpx.Client
     state_service: OAuthStateService
     secret_store: SecretStore
-    github_app_token_provider: GitHubAppTokenProvider
     connection_service: IntegrationConnectionService
 
 

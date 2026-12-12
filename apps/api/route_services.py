@@ -104,7 +104,6 @@ def build_api_route_services(runtime: LocalPlatformRuntime) -> ApiRouteServices:
             secret_store=runtime.secret_store,
         ),
         secret_store=runtime.secret_store,
-        github_app_token_provider=runtime.github_app_token_provider,
         connection_service=runtime.integration_connection_service,
     )
     return ApiRouteServices(

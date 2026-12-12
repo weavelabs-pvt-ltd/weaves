@@ -105,7 +105,6 @@ def test_oauth_routes_reuse_the_runtime_http_client(monkeypatch) -> None:
             credential_service=runtime.credential_service,
         ),
         secret_store=runtime.secret_store,
-        github_app_token_provider=runtime.github_app_token_provider,
         connection_service=runtime.integration_connection_service,
     )
     register_oauth_routes(FastAPI(), dependencies)

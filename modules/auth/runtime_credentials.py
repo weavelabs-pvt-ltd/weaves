@@ -26,6 +26,7 @@ from contracts.v1 import (
     Workspace,
     WorkspaceStatus,
 )
+from modules.auth.permission_delegation import require_grantable
 from modules.recovery.tombstones import (
     CREDENTIAL_REVOKED,
     digest_of,
@@ -96,6 +97,13 @@ class CredentialRuntimeMixin(CredentialRuntimeHost):
             raise ValueError("service account must have at least one permission")
         if len(permissions) != len(set(permissions)):
             raise ValueError("service account permissions must be unique")
+        require_grantable(
+            roles=self.roles,
+            role_bindings=self.role_bindings,
+            actor_principal_id=requested_by_principal_id,
+            permissions=permissions,
+            workspace_id=effective_workspace_id(),
+        )
         if expires_in_days is not None and not 1 <= expires_in_days <= 365:
             raise ValueError("expires_in_days must be between 1 and 365")
         timestamp = _now()

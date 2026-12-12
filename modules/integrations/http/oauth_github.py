@@ -125,7 +125,9 @@ class OAuthGitHubMixin(OAuthContextBase):
             self._delete_temporary_secret(record.secret_ref)
             return self.finish("github", "failed", "installation")
         try:
-            repositories = self._github_installation_repositories(installation_id)
+            repositories = self._repositories_visible_to_user(
+                installation_id, user_token
+            )
             setup = self.state_record(
                 "github",
                 {
@@ -150,18 +152,20 @@ class OAuthGitHubMixin(OAuthContextBase):
         self._delete_temporary_secret(record.secret_ref)
         return self.setup_redirect("github", setup.oauth_state_id)
 
-    def _github_installation_repositories(
-        self, installation_id: str
+    def _repositories_visible_to_user(
+        self, installation_id: str, user_token: str
     ) -> list[dict[str, str]]:
-        """List repositories granted to the just-installed GitHub App."""
-        token = (
-            self.dependencies.github_app_token_provider.installation_discovery_token(
-                installation_id
-            )
-        )
+        """List the installation's repositories the authorizing user can read.
+
+        Asked with the user's own token, never the app's: GitHub reports an
+        installation to anyone who can read even one of its repositories, so the
+        app's view would offer a collaborator every private repository in the
+        installation.
+        """
         rows = self._github_collection(
-            "https://api.github.com/installation/repositories?per_page=100",
-            token,
+            f"https://api.github.com/user/installations/{installation_id}"
+            "/repositories?per_page=100",
+            user_token,
             "repositories",
         )
         return [

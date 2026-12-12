@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from jsonschema import Draft202012Validator
 from jsonschema import ValidationError as JSONSchemaValidationError
 from pydantic import ValidationError
 
@@ -24,6 +23,7 @@ from contracts.v1 import (
     RunStatus,
 )
 from contracts.v1.json_data import reject_credential_fields, thaw_json_value
+from contracts.v1.untrusted_schemas import validate_with_untrusted_schema
 from modules.usage.service import UsageCall, UsageLimitExceeded
 from shared.clock import new_id as _id
 from shared.request_context import effective_org_id, effective_workspace_id
@@ -251,9 +251,9 @@ class AgentRunModelMixin(RuntimeCapabilityHost):
                 structured_output = json.loads(model_response.content)
                 json.dumps(structured_output, allow_nan=False)
                 reject_credential_fields(structured_output, "model output")
-                Draft202012Validator(
-                    thaw_json_value(agent_version.output_schema)
-                ).validate(structured_output)
+                validate_with_untrusted_schema(
+                    structured_output, thaw_json_value(agent_version.output_schema)
+                )
             except (ValueError, JSONSchemaValidationError) as exc:
                 error = ModelGatewayError(
                     "agent.output_invalid",
