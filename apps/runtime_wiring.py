@@ -69,7 +69,9 @@ def open_process_runtime(
         # A restored database is never served before reconcile completes.
         assert_from_env()
     settings = load_pool_settings(process=process)
-    local_seeds = os.environ.get("WEAVES_SEED_LOCAL_DEFAULTS", "true").strip().lower()
+    # Off unless asked for: a deployment that forgets the variable must not seed a
+    # local administrator or relax the tenant-context requirement.
+    local_seeds = os.environ.get("WEAVES_SEED_LOCAL_DEFAULTS", "false").strip().lower()
     if local_seeds not in {"true", "false", "1", "0", "yes", "no"}:
         raise ValueError("WEAVES_SEED_LOCAL_DEFAULTS must be true or false")
     http_client = open_http_client(settings)

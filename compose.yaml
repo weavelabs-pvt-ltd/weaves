@@ -5,6 +5,8 @@ services:
     command: uvicorn apps.api.app:app --host 0.0.0.0 --port 8000
     environment:
       DATABASE_URL: postgresql://weaves:weaves@postgres:5432/weaves
+      # Local development seeds a developer organization; deployments leave it off.
+      WEAVES_SEED_LOCAL_DEFAULTS: ${WEAVES_SEED_LOCAL_DEFAULTS:-true}
       WEAVES_API_TOKEN: ${WEAVES_API_TOKEN:-}
       WEAVES_API_TOKENS: ${WEAVES_API_TOKENS:-}
       WEAVES_SECRET_ENCRYPTION_KEY: ${WEAVES_SECRET_ENCRYPTION_KEY:-}
@@ -53,6 +55,8 @@ services:
     command: python -m apps.worker.main
     environment:
       DATABASE_URL: postgresql://weaves:weaves@postgres:5432/weaves
+      # Local development seeds a developer organization; deployments leave it off.
+      WEAVES_SEED_LOCAL_DEFAULTS: ${WEAVES_SEED_LOCAL_DEFAULTS:-true}
       WEAVES_SECRET_ENCRYPTION_KEY: ${WEAVES_SECRET_ENCRYPTION_KEY:-}
       WEAVES_MCP_ALLOWED_HOSTS: ${WEAVES_MCP_ALLOWED_HOSTS:-}
       WEAVES_GITHUB_APP_ID: ${WEAVES_GITHUB_APP_ID:-}
