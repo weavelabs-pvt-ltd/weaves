@@ -146,8 +146,11 @@ def test_purge_revokes_then_tombstones_then_deletes_and_leaves_the_other_tenant(
     # The bot token was revoked at Slack (once, and only A's token).
     assert world.api.methods().count("auth.revoke") == 1
     assert world.api.tokens[world.api.methods().index("auth.revoke")] == BOT_TOKEN
-    kinds = [t.kind for t in stack.log.read() if t.org_id == a.org_id]
-    assert kinds[0] == "organization_purge_started"
+    every = [t.kind for t in stack.log.read() if t.org_id == a.org_id]
+    start = every.index("organization_purge_started")
+    # Before the purge: only the held install token, deleted once the install bound.
+    assert set(every[:start]) <= {"secret_deleted"}
+    kinds = every[start:]
     assert kinds.index("slack_installation_ended") < kinds.index("secret_deleted")
     assert kinds[-1] == "organization_deleted"
     assert "slack" in stack.log.read()[-1].erased

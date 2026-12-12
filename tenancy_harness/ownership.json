@@ -1717,6 +1717,13 @@
       "lifecycle": "proof/bootstrap or active tenant; bounded cleanup explicitly privileged"
     },
     {
+      "method": "POST",
+      "path": "/api/v0/oauth/slack/install/confirm",
+      "scope": "organization",
+      "rule": "signed-in organization admin (organizations.admin) who started the install, in the same organization; single-use install_confirmation state; any other confirmation spends it and revokes the held token",
+      "lifecycle": "active tenant; preserve global account and other memberships"
+    },
+    {
       "method": "GET",
       "path": "/api/v0/organization/slack",
       "scope": "organization",
